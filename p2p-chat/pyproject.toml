@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "p2p-chat"
+version = "0.1.0"
+description = "1-on-1 CLI P2P chat with Kademlia DHT discovery, nicknames, offline queuing, and history"
+requires-python = ">=3.13"
+dependencies = [
+    "libp2p>=0.8.0",
+    "trio>=0.26.0",
+    "multiaddr>=0.2.0",
+]
+
+[project.scripts]
+p2p-chat = "p2p_chat.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["p2p_chat*"]
