@@ -227,6 +227,14 @@ class DMService:
             self._host.set_stream_handler(DM_PROTOCOL_ID, self._handle_incoming)
             self._registered = True
 
+    def set_identity(self, identity: Identity) -> None:
+        """Use `identity` for handshakes established from now on.
+
+        Lets a running node pick up a nickname change without dropping the
+        existing channels (only new handshakes carry the new nickname).
+        """
+        self._identity = identity
+
     async def __aenter__(self) -> "DMService":
         # Keep the nursery open across both aenter/aexit boundaries via an
         # AsyncExitStack (trio nurseries require 'async with', so enter_context

@@ -3,8 +3,13 @@
 Builds a host with:
   - TCP transport
   - Noise connection encryption (security transport)
-  - mplex stream multiplexer
+  - yamux stream multiplexer (py-libp2p's default muxer)
   - Identify protocol (started automatically by the host on connect)
+
+yamux is used instead of mplex deliberately: in py-libp2p 0.8.3, ``MplexStream.read``
+holds the muxer's read/write lock while blocked waiting for data, so any pending read
+on a stream starves writes on that same stream -- which deadlocks long-lived
+bidirectional chat streams. Yamux's read path takes no such lock.
 
 The Noise static X25519 key is derived (HKDF-SHA256) from the persisted E2EE
 private key so it is stable across restarts without extra key files, and is
@@ -70,7 +75,7 @@ def create_host(identity: Identity, config: Config) -> libp2p.IHost:
     host = libp2p.new_host(
         key_pair=identity.libp2p_key_pair,
         sec_opt=sec_opt,
-        muxer_preference="MPLEX",
+        muxer_preference="YAMUX",
     )
     return host
 

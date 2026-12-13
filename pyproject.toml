@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 safechat = "safechat.__main__:main"
+safechat-cli = "safechat.ui.cli:main"
 
 [dependency-groups]
 dev = [

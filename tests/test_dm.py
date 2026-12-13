@@ -11,6 +11,7 @@ import struct
 
 import pytest
 import trio
+from libp2p.network.stream.exceptions import StreamError
 from libp2p.peer.peerinfo import info_from_p2p_addr
 
 from safechat.chat.dm import (
@@ -98,9 +99,9 @@ async def test_message_delivery_roundtrip(tmp_path):
             await channel.send_text("hello bob \U0001f44b")
             assert await _settle(lambda: len(received) == 1)
             # The channel stays open on both sides until a QUIT is sent.
-            # (B's channel is keyed by the initiator's peer id, A.)
+            # (Channels are keyed by the *remote* peer id.)
             assert ident_a.peer_id in dm_b.channels
-            assert ident_a.peer_id in dm_a.channels
+            assert ident_b.peer_id in dm_a.channels
 
         assert received == [("alice", "hello bob \U0001f44b")]
 
@@ -212,8 +213,14 @@ async def test_oversize_frame_rejected(tmp_path):
                 )
 
             # A malicious peer could still send one: write the raw frame.
+            # The reader rejects the length prefix and resets the stream, so
+            # the tail of this oversized write may be cut short -- that race
+            # is part of the expected teardown.
             body = bytes([FRAME_CHAT]) + b"z" * (FRAME_MAX_SIZE + 7)
-            await channel.stream.write(struct.pack(">I", len(body)) + body)
+            try:
+                await channel.stream.write(struct.pack(">I", len(body)) + body)
+            except StreamError:
+                pass
             assert await _settle(lambda: len(errors) == 1)
             # Both sides tear the channel down after the violation.
             await _settle(lambda: not dm_a.channels and not dm_b.channels)

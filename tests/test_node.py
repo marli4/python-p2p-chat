@@ -1,6 +1,6 @@
 """Integration tests for T4: host factory (SPEC F2).
 
-Two hosts in one process must connect over Noise-encrypted TCP with mplex,
+Two hosts in one process must connect over Noise-encrypted TCP with yamux,
 complete Identify, and shut down cleanly.
 """
 

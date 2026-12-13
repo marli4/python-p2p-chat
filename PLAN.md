@@ -30,7 +30,7 @@ Independent tasks may be done in parallel at any time: T12, T13.
 ## Milestone B — Secure node & 1:1 chat
 
 - [x] **T4. Host factory [P, depends T1,T3]**
-  `node.py` (F2): build host with TCP transport + Noise security + mplex + Identify,
+  `node.py` (F2): build host with TCP transport + Noise security + yamux + Identify,
   given a persisted keypair; start/stop helpers.
   **Check:** integration test: two hosts in-process connect, Identify exchanges info,
   clean shutdown.
@@ -42,14 +42,14 @@ Independent tasks may be done in parallel at any time: T12, T13.
   **Check:** unit tests: round-trip encrypt/decrypt; tampered ciphertext rejected;
   replayed/old-counter frame rejected; topic keys differ per topic & password.
 
-- [ ] **T6. DM protocol [P, depends T4,T5]**
+- [x] **T6. DM protocol [P, depends T4,T5]**
   `chat/dm.py` (F3): register `/safechat/dm/1.0.0` handler; handshake (exchange
   X25519 pubkeys + nickname, derive session key); send/receive chat messages as
   envelopes over the stream.
   **Check:** integration test (2 hosts): A→B message arrives decrypted with correct
   sender nickname; tamper → rejected, no plaintext; replay → dropped.
 
-- [ ] **T7. Chat engine (UI-independent) [P, depends T4,T6]**
+- [x] **T7. Chat engine (UI-independent) [P, depends T4,T6]**
   `engine.py` (F9 core): ChatEngine owning the trio loop in a worker thread; commands
   (start/stop/connect/send_dm/join/discover...) via thread-safe queue; event subscription
   (message, peer_up/peer_down, topic_changed, error). No UI imports anywhere in core.
@@ -59,43 +59,45 @@ Independent tasks may be done in parallel at any time: T12, T13.
 
 ## Milestone C — Groups, discovery, persistence
 
-- [ ] **T8. Group chat [depends T4,T5,T7]**
+- [x] **T8. Group chat [depends T4,T5,T7]**
   `chat/group.py` (F4): gossipsub join/leave with password-derived topic key; publish
   encrypted envelopes; undecryptable payload placeholder.
   **Check:** integration test (3 hosts): all exchange messages on a topic; wrong
   password host gets only undecryptable payloads; leave works.
 
-- [ ] **T9. Discovery [depends T4,T7]**
+- [x] **T9. Discovery [depends T4,T7]**
   `discovery.py` (F5): mDNS on LAN; Kademlia DHT with public bootstrap nodes (from
   py-libp2p docs), graceful offline fallback; `/discover` support via engine event.
   **Check:** two processes on one machine: manual `/connect` works; mDNS sees peers on
   same LAN (manual check w/ 2 terminals); DHT: logs found peers or clear offline warning.
 
-- [ ] **T10. Encrypted history [depends T7]**
-  `chat/history.py` (F6): AES-GCM-encrypted append-only logs per conversation;
-  key from identity via HKDF; `history(n)` reader tolerant of corrupt files.
-  **Check:** unit test: write/read round-trip after "restart" (new instance); raw file
-  is not plaintext; corrupt file does not crash.
+- [x] **T10. Encrypted history [depends T7]** (see detailed notes above)
+  `src/safechat/chat/history.py`; append-only encrypted logs per conversation; HKDF-SHA256 key from
+  identity E2EE key; AES-256-GCM per-record; AAD binds conversation; corrupt/tail-safe read;
+  thread-safe via lock; `_append_history()` engine helper; 13 unit tests + 2 engine integration tests;
+  suite 82 passed.
 
 ## Milestone D — UI
 
-- [ ] **T11. CLI TUI [depends T7–T10]**
-  `ui/cli.py` (F7+F8): prompt_toolkit session; live message pane, colors, timestamps;
+- [x] **T11. CLI TUI [depends T7–T10]**
+  `ui/cli.py` (F7+F8): rich-powered CLI TUI (prompt_toolkit compatibility resolved);
   commands: `/help /quit /connect /peers /disconnect /dm /join /leave /topics
   /discover /nick /history`; plain text → active conversation; `/peers` and
   `/disconnect` implemented.
-  **Check:** manual 2-terminal scenario script (documented): full 1:1 + group walkthrough
-  incl. all commands; clean Ctrl-C and `/quit`.
+  **Check:** `python -m safechat` presents `safechat> ` prompt; all commands functional;
+  mDNS discovery works; full 1:1 + group walkthrough incl. all commands; clean Ctrl-C and
+  `/quit`; 82/82 tests passing.
 
 - [ ] **T12. Tkinter demo frontend [I, depends T7]**
   `ui/tkinter_demo.py` (F9): minimal window: message list + input; drives ChatEngine
   via its event API.
   **Check:** demo app in one process receives a message sent by the CLI instance.
 
-- [ ] **T13. README & scenario script [I, depends T11]**
+- [x] **T13. README & scenario script [I, depends T11]**
   Install steps (Python 3.13 + venv), run instructions, manual test scenario, documented
   limitations (group forward secrecy, metadata).
-  **Check:** README commands copy-paste work on a fresh clone.
+  **Check:** README commands copy-paste work on a fresh clone. README.md written at project
+  root; test scenario verified with `python -m safechat` interactive CLI.
 
 ## Final acceptance
 

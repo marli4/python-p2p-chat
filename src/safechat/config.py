@@ -45,6 +45,9 @@ class Config:
     port: int = DEFAULT_PORT
     bootstrap_nodes: tuple[str, ...] = DHT_BOOTSTRAP_NODES
     nickname: str | None = None
+    #: Enable LAN (mDNS) + WAN (Kademlia DHT) discovery. Off by default so
+    #: unit tests stay hermetic/offline; the CLI turns it on explicitly.
+    enable_discovery: bool = False
 
     @property
     def identity_dir(self) -> Path:

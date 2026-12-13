@@ -40,8 +40,8 @@ A feature is "done" only when **every** sign below is true and the listed check 
   unit test: create → save → load yields identical keys; files exist after first run.
 
 ### F2. Secure node
-- A libp2p host with TCP transport, **Noise** security transport, mplex multiplexer,
-  and Identify protocol; listens on a configurable port (default auto/4001 range).
+- A libp2p host with TCP transport, **Noise** security transport, **yamux** stream
+  multiplexer, and Identify protocol; listens on a configurable port (default auto/4001 range).
 - Host starts, prints its multiaddrs, and shuts down cleanly on exit.
 - **Done when:** integration test: two hosts in one process connect to each other and
   complete Identify; clean shutdown leaves no hanging trio tasks.
@@ -137,7 +137,7 @@ src/safechat/
   crypto/
     session.py       # F3: ECDH handshake, HKDF, AES-GCM envelopes, replay window
     topic.py         # F4: topic key derivation
-  node.py            # F2: libp2p host factory (TCP+Noise+mplex+identify)
+  node.py            # F2: libp2p host factory (TCP+Noise+yamux+identify)
   chat/
     dm.py            # F3: /safechat/dm/1.0.0 stream protocol
     group.py         # F4: gossipsub topics
