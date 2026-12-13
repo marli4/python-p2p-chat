@@ -1,0 +1,45 @@
+# Байткод и кэш Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Виртуальные окружения
+venv/
+.venv/
+env/
+.env/
+ENV/
+
+# Переменные окружения и секреты
+.env
+.env.*
+!.env.example
+
+# Сборка и упаковка пакетов
+build/
+dist/
+*.egg-info/
+*.egg
+.installed.cfg
+
+# Тесты, линтеры и кэш инструментов
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# IDE и ОС
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+#opencode
+AGENTS.md
+PLAN.md
+PROGRESS.md
+SPEC.md
