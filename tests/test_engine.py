@@ -174,6 +174,11 @@ def test_dm_history_is_persisted_encrypted(engines):
             ("out", "persist me 💾")
         ]
         assert out[0].peer_id == engine_b.peer_id
+        assert out[0].nickname == "bob"
+        assert engine_a.history_peers().result(timeout=10) == [engine_b.peer_id]
+        assert engine_a.history_peer_nicknames().result(timeout=10) == {
+            engine_b.peer_id: "bob"
+        }
 
         # B's incoming record is written right after the event is published.
         deadline = time.monotonic() + 10

@@ -39,15 +39,22 @@ full peer ID before opening the DM).
 
 ### Tkinter demo
 
-The optional desktop demo uses the same thread-safe `ChatEngine` API as the CLI:
+The Tkinter frontend provides graphical controls over the same thread-safe
+`ChatEngine` API:
 
 ```bash
 python -m safechat.ui.tkinter_demo
 ```
 
-Enter a peer ID or full `/ip4/.../tcp/.../p2p/<peer-id>` multiaddr, open the DM,
-then send messages from the bottom input. Incoming DMs are shown in the window
-and become the active reply target. It accepts the same startup flags as the CLI.
+The header shows your nickname and full peer ID. The left-side DMs, Topics, and
+Peers tabs list your conversations; the right pane displays the active chat.
+Search known peers by nickname or full peer ID, then use a peer's **Start DM**
+button to open a direct chat. Discovery starts automatically and can also be
+triggered with **Discover now**. Topics have graphical Join/Leave controls,
+and the message field sends to the active DM or group. A multiaddr field allows
+manual connections. Saved DM conversations remain in the DMs and Peers tabs
+when the other peer is offline, so their local history can still be opened.
+The frontend accepts the same startup flags as the CLI.
 
 ### Commands
 

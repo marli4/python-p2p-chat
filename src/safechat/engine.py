@@ -435,6 +435,14 @@ class ChatEngine:
         """
         return self._enqueue("history", conversation, kind, limit)
 
+    def history_peers(self) -> Future:
+        """Return peer IDs with stored DM history, whether online or offline."""
+        return self._enqueue("history_peers")
+
+    def history_peer_nicknames(self) -> Future:
+        """Return saved peer nicknames learned from earlier connections."""
+        return self._enqueue("history_peer_nicknames")
+
     def list_peers(self) -> Future:
         """Resolve to a snapshot ``list[PeerInfo]`` for the peer list."""
         return self._enqueue("list_peers")
@@ -597,6 +605,10 @@ class ChatEngine:
             return await self._cmd_discover(args[0])
         if op == "history":
             return await self._cmd_history(args[0], args[1], args[2])
+        if op == "history_peers":
+            return await self._cmd_history_peers()
+        if op == "history_peer_nicknames":
+            return await self._cmd_history_peer_nicknames()
         if op == "list_peers":
             return await self._cmd_list_peers()
         if op == "set_nickname":
@@ -652,7 +664,12 @@ class ChatEngine:
             )
         )
         await self._append_history(
-            "dm", pid_str, "out", text, peer_id=pid_str
+            "dm",
+            pid_str,
+            "out",
+            text,
+            peer_id=pid_str,
+            nickname=channel.peer_nickname or None,
         )
 
     async def _cmd_join(self, topic: str, password: str) -> str:
@@ -683,7 +700,13 @@ class ChatEngine:
             )
         )
         await self._append_history(
-            "group", topic, "out", text, peer_id=self._peer_id, topic=topic
+            "group",
+            topic,
+            "out",
+            text,
+            peer_id=self._peer_id,
+            topic=topic,
+            nickname=self._nickname,
         )
 
     async def _cmd_list_topics(self) -> list[str]:
@@ -704,6 +727,14 @@ class ChatEngine:
             raise ValueError(f"invalid conversation kind: {kind!r}")
         store = self._require_history()
         return await trio.to_thread.run_sync(store.read, kind, conversation, limit)
+
+    async def _cmd_history_peers(self) -> list[str]:
+        store = self._require_history()
+        return await trio.to_thread.run_sync(store.dm_peers)
+
+    async def _cmd_history_peer_nicknames(self) -> dict[str, str]:
+        store = self._require_history()
+        return await trio.to_thread.run_sync(store.peer_nicknames)
 
     async def _cmd_list_peers(self) -> list[PeerInfo]:
         host = self._require_host()
@@ -802,6 +833,7 @@ class ChatEngine:
         *,
         peer_id: str | None = None,
         topic: str | None = None,
+        nickname: str | None = None,
         timestamp: float | None = None,
     ) -> None:
         """Best-effort encrypted persistence; never breaks message delivery."""
@@ -817,6 +849,7 @@ class ChatEngine:
                     text,
                     peer_id=peer_id,
                     topic=topic,
+                    nickname=nickname,
                     timestamp=timestamp,
                 )
             )
@@ -832,6 +865,8 @@ class ChatEngine:
         nickname: str | None = None,
         multiaddr: str | None = None,
     ) -> None:
+        if nickname and self._history is not None:
+            self._history.remember_peer(peer_id, nickname)
         known = self._peers.get(peer_id)
         if known is None:
             self._peers[peer_id] = PeerInfo(
@@ -874,7 +909,14 @@ class ChatEngine:
                 direction="in",
             )
         )
-        await self._append_history("dm", peer_id, "in", text, peer_id=peer_id)
+        await self._append_history(
+            "dm",
+            peer_id,
+            "in",
+            text,
+            peer_id=peer_id,
+            nickname=nickname,
+        )
 
     async def _on_dm_error(self, peer_id: libp2p.ID, error: Exception) -> None:
         self._publish(ErrorEvent(error=error, peer_id=peer_id.to_string()))
@@ -910,6 +952,7 @@ class ChatEngine:
             message.text or "",
             peer_id=message.sender_id,
             topic=message.topic,
+            nickname=message.sender_nickname,
             timestamp=message.timestamp,
         )
 

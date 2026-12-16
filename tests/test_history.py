@@ -26,9 +26,12 @@ def _store(tmp_path, name: str = "alice") -> tuple[HistoryStore, Config, object]
 
 def test_roundtrip_preserves_order_and_fields(tmp_path):
     store, _, _ = _store(tmp_path)
-    store.append("dm", "peer-a", "out", "first", peer_id="peer-a")
     store.append(
-        "dm", "peer-a", "in", "second", peer_id="peer-a", timestamp=1234.5
+        "dm", "peer-a", "out", "first", peer_id="peer-a", nickname="alice"
+    )
+    store.append(
+        "dm", "peer-a", "in", "second", peer_id="peer-a",
+        nickname="alice", timestamp=1234.5
     )
     entries = store.read("dm", "peer-a")
     assert [e.text for e in entries] == ["first", "second"]
@@ -36,6 +39,7 @@ def test_roundtrip_preserves_order_and_fields(tmp_path):
     assert entries[1].timestamp == 1234.5
     assert all(e.kind == "dm" and e.conversation == "peer-a" for e in entries)
     assert all(e.peer_id == "peer-a" for e in entries)
+    assert all(e.nickname == "alice" for e in entries)
 
 
 def test_limit_returns_newest_slice(tmp_path):
@@ -70,6 +74,24 @@ def test_dm_files_are_per_conversation(tmp_path):
     assert history_path(cfg, "dm", "peer-a") != history_path(cfg, "dm", "peer-b")
     assert [e.text for e in store.read("dm", "peer-a")] == ["to a"]
     assert [e.text for e in store.read("dm", "peer-b")] == ["to b"]
+
+
+def test_dm_peers_lists_offline_history_conversations(tmp_path):
+    store, _, _ = _store(tmp_path)
+    store.append("dm", "peer-b", "out", "to b", peer_id="peer-b")
+    store.append("dm", "peer-a", "in", "from a", peer_id="peer-a")
+
+    assert store.dm_peers() == ["peer-a", "peer-b"]
+
+
+def test_peer_nicknames_persist_encrypted_for_offline_history(tmp_path):
+    store, cfg, ident = _store(tmp_path)
+    store.remember_peer("peer-a", "alice")
+    path = cfg.history_dir / "peer-nicknames.bin"
+
+    assert b"alice" not in path.read_bytes()
+    reloaded = HistoryStore(ident, cfg)
+    assert reloaded.peer_nicknames() == {"peer-a": "alice"}
 
 
 def test_group_history_uses_topic_and_hashed_filename(tmp_path):

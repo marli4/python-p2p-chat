@@ -1,6 +1,6 @@
 # PROGRESS — safechat
 
-Last updated: 2026-12-16 (full peer IDs and silent undecryptable handling)
+Last updated: 2026-12-16 (offline DM history and persistent nicknames)
 
 ## Status
 
@@ -17,15 +17,19 @@ Last updated: 2026-12-16 (full peer IDs and silent undecryptable handling)
 | T9 Discovery | **done** | `discovery.py`: mDNS (LAN) + Kademlia DHT provider records (WAN), bootstrap dialing, offline degradation via `DiscoveryStatusEvent`; engine `discover()` + `PeerDiscoveredEvent`, `Config.enable_discovery`; 4 discovery tests + engine test; suite 68 passed |
 | T10 Encrypted history | **done** | `chat/history.py`: AES-GCM append-only encrypted logs per conversation; HKDF key from identity E2EE; `history(n)` tolerant of corrupt files; 13 unit + 2 engine integration tests; suite 82 passed. Started T11 (CLI) |
 | T11 CLI TUI | **done** | rich-powered CLI TUI; `python -m safechat` presents `safechat> ` prompt; all commands functional; mDNS discovery works; 82/82 tests passing |
-| T12 Tkinter demo frontend | **done** | `ui/tkinter_demo.py` drives ChatEngine through the event subscription API; headless event-bridge integration test passes |
+| T12 Tkinter demo frontend | **done** | Left-side DMs/Topics/Peers navigation, nickname/full local ID fields, searchable peers, automatic/manual discovery, per-conversation views, and offline saved DM history |
 | T13 README & scenario | **done** | README + manual test scenario copy-paste verified on fresh clone |
-| T14 Full verification | **done** | 105/105 tests passing after T12 and follow-up fixes; rich CLI TUI; mDNS discovery; 1:1 DM + group walkthroughs; README.md and PROJECT_STRUCTURE.md |
+| T14 Full verification | **done** | 118/118 tests passing after T12 and follow-up fixes; CLI/Tkinter frontends; mDNS discovery; 1:1 DM + group walkthroughs; README.md and PROJECT_STRUCTURE.md |
 | Follow-up: persistent identity profiles | **done** | `--new` creates a reusable profile; `--identity NAME` selects it; `--list-identities` lists profile files |
 | Follow-up: nickname propagation | **done** | `/safechat/nick/1.0.0` announces and refreshes nicknames without opening a DM |
 | Follow-up: live CLI event display | **done** | prompt_toolkit input continues polling and rendering engine events while waiting for input |
 | Follow-up: CLI status line | **done** | initializes the local nickname and omits the connected-peer list from the prompt status |
 | Follow-up: group password feedback | **done** | `/join` requires a password and reminds members to use the same one; undecryptable messages are ignored |
 | Follow-up: full peer IDs | **done** | `/peers --full` prints full IDs, including when several peers share the same prefix |
+| Follow-up: Tkinter topic history | **done** | Topic-history results now use the same conversation key as the active chat view; History controls are available on Topics and DMs tabs |
+| Follow-up: preserve Tkinter focus | **done** | Incoming DMs are cached in their own conversation without switching the selected tab or active chat |
+| Follow-up: offline DM history | **done** | Saved DM conversations are listed and can be opened locally while the peer is offline |
+| Follow-up: history nicknames | **done** | Encrypted history records and contact metadata preserve remote nicknames for offline transcripts |
 
 ## Notes / decisions
 
@@ -273,3 +277,38 @@ Last updated: 2026-12-16 (full peer IDs and silent undecryptable handling)
   Added `/peers --full` to display complete peer IDs for disambiguation; normal
   `/peers` remains concise. Updated help/README and added tests including two
   IDs sharing the same first 10 characters. Full suite: 105 passed.
+
+- 2026-12-16: Expanded the Tkinter demo to provide CLI parity. Added a command
+  field supporting `/help`, `/quit`, `/connect`, `/peers [--full]`,
+  `/disconnect`, `/dm`, `/join`, `/leave`, `/topics`, `/discover`, `/nick`,
+  `/history`, `/nicklist`, and `/addr`. Plain-text sending now targets either
+  the active DM or group room. Blocking engine operations run in background
+  workers and report results back through the UI queue. Added tests for command
+  availability, complete peer IDs with colliding prefixes, group sending, and
+  ignored undecryptable events. Full suite: 109 passed.
+
+- 2026-12-16: Replaced the Tkinter command field with graphical navigation as
+  requested. The left sidebar now switches among DMs, Topics, and searchable
+  Peers; each peer row has its own Start DM button. The header includes an
+  editable nickname and full, copyable local peer ID. Discovery runs on startup
+  and periodically, with a manual Discover now button. The right pane hosts
+  conversation-specific DM/group messages, history, and send controls. README
+  and headless GUI tests updated. Full suite: 111 passed.
+
+- 2026-12-16: Fixed Tkinter group history display. The history callback used a
+  `group:<topic>` cache key while the active view uses `topic:<topic>`, so
+  loaded results were not rendered. Aligned the keys and added History buttons
+  directly to the DMs and Topics tabs; selecting a topic now activates it for
+  history viewing. Full suite: 112 passed.
+
+- 2026-12-16: Incoming DMs no longer switch the selected tab or active
+  conversation. Messages are still cached under the sender's DM and appear
+  when the user chooses that conversation. Added a regression test for
+  preserving a selected topic while an unrelated DM arrives. Full suite:
+  113 passed.
+
+- 2026-12-16: Added offline DM history browsing. The engine now exposes IDs with
+  saved DM logs; the GUI loads these into the DMs and searchable Peers tabs,
+  opens a local conversation without dialing an offline peer, and displays its
+  saved history. Encrypted history records and an encrypted contact-name cache
+  retain remote nicknames for offline transcripts. Full suite: 118 passed.

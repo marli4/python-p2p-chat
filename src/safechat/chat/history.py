@@ -50,6 +50,8 @@ NONCE_LEN = 12
 TAG_LEN = 16
 #: Frame sanity bound (plaintext records are tiny, this only stops garbage).
 MAX_FRAME_LEN = 1024 * 1024
+PEER_NICKNAMES_FILE = "peer-nicknames.bin"
+PEER_NICKNAMES_AAD = b"safechat-history-peer-nicknames-v1"
 
 ConversationKind = Literal["dm", "group"]
 Direction = Literal["in", "out"]
@@ -66,6 +68,8 @@ class HistoryEntry:
     text: str
     peer_id: str | None = None
     topic: str | None = None
+    #: Nickname associated with the remote author/recipient, if known.
+    nickname: str | None = None
 
 
 def derive_history_key(identity: Identity) -> bytes:
@@ -109,6 +113,7 @@ class HistoryStore:
         *,
         peer_id: str | None = None,
         topic: str | None = None,
+        nickname: str | None = None,
         timestamp: float | None = None,
     ) -> None:
         """Append one encrypted record; never raises on I/O failure."""
@@ -124,6 +129,7 @@ class HistoryStore:
             "text": text,
             "peer_id": peer_id,
             "topic": topic,
+            "nickname": nickname,
         }
         plaintext = json.dumps(record, ensure_ascii=False).encode("utf-8")
         nonce = os.urandom(NONCE_LEN)
@@ -163,6 +169,82 @@ class HistoryStore:
         if limit > 0:
             return entries[-limit:]
         return entries
+
+    def dm_peers(self) -> list[str]:
+        """Return peer IDs with stored DM logs, including offline peers."""
+        try:
+            with self._lock:
+                paths = list(self._config.history_dir.glob("dm-*.bin"))
+        except OSError as exc:
+            log.warning("could not enumerate DM history in %s: %s", self._config.history_dir, exc)
+            return []
+        prefix = "dm-"
+        return sorted(
+            path.stem[len(prefix):]
+            for path in paths
+            if path.stem.startswith(prefix) and len(path.stem) > len(prefix)
+        )
+
+    def remember_peer(self, peer_id: str, nickname: str) -> None:
+        """Persist a peer nickname encrypted with the local history key."""
+        if not peer_id or not nickname:
+            return
+        path = self._config.history_dir / PEER_NICKNAMES_FILE
+        with self._lock:
+            contacts = self._read_peer_nicknames_unlocked()
+            if contacts.get(peer_id) == nickname:
+                return
+            contacts[peer_id] = nickname
+            nonce = os.urandom(NONCE_LEN)
+            plaintext = json.dumps(contacts, ensure_ascii=False).encode("utf-8")
+            encrypted = nonce + AESGCM(self._key).encrypt(
+                nonce, plaintext, PEER_NICKNAMES_AAD
+            )
+            temporary = path.with_suffix(path.suffix + ".tmp")
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary.write_bytes(encrypted)
+                try:
+                    os.chmod(temporary, 0o600)
+                except OSError:
+                    pass
+                os.replace(temporary, path)
+            except OSError as exc:
+                log.warning("could not save peer nicknames to %s: %s", path, exc)
+
+    def peer_nicknames(self) -> dict[str, str]:
+        """Return persisted contact nicknames, or an empty mapping if unavailable."""
+        with self._lock:
+            return self._read_peer_nicknames_unlocked()
+
+    def _read_peer_nicknames_unlocked(self) -> dict[str, str]:
+        path = self._config.history_dir / PEER_NICKNAMES_FILE
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            log.warning("could not read peer nicknames from %s: %s", path, exc)
+            return {}
+        if len(data) < NONCE_LEN + TAG_LEN:
+            return {}
+        try:
+            plaintext = AESGCM(self._key).decrypt(
+                data[:NONCE_LEN],
+                data[NONCE_LEN:],
+                PEER_NICKNAMES_AAD,
+            )
+            raw = json.loads(plaintext.decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001 - corrupted metadata is optional
+            log.debug("could not decrypt peer nickname metadata: %s", exc)
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            peer_id: nickname
+            for peer_id, nickname in raw.items()
+            if isinstance(peer_id, str) and isinstance(nickname, str)
+        }
 
     def _decode(
         self, kind: ConversationKind, conversation: str, data: bytes
@@ -206,6 +288,7 @@ class HistoryStore:
                 text=str(record["text"]),
                 peer_id=record.get("peer_id"),
                 topic=record.get("topic"),
+                nickname=record.get("nickname"),
             )
         except (KeyError, TypeError, ValueError, UnicodeDecodeError):
             return None
