@@ -93,12 +93,67 @@ def test_connect_send_dm_and_receive_event(engines):
 
         # The handshake taught A that B is "bob" and the DM is open.
         peers = engine_a.list_peers().result(timeout=5)
-        assert [(p.peer_id, p.nickname, p.dm_open) for p in peers] == [
-            (engine_b.peer_id, "bob", True)
+        assert [
+            (p.peer_id, p.nickname, p.dm_open, p.is_bootstrap) for p in peers
+        ] == [
+            (engine_b.peer_id, "bob", True, False)
         ]
     finally:
         sub_a.close()
         sub_b.close()
+
+
+def test_anonymous_inbound_connection_is_marked_infrastructure(engines):
+    """An inbound connection with no /connect, DM or nickname is DHT-style
+    noise (like the public bootstrap/routing peers) and must be flagged so
+    the UI can hide it — real chat peers are never flagged."""
+    engine_a, engine_b = engines
+    # B dials A: from A's perspective the peer is connected but never
+    # explicitly remembered (no /connect on A, no DM opened by A).
+    engine_b.connect(engine_a.dial_multiaddr).result(timeout=15)
+    deadline = time.monotonic() + 15
+    peers: list = []
+    while time.monotonic() < deadline:
+        peers = engine_a.list_peers().result(timeout=5)
+        if peers:
+            break
+        time.sleep(0.2)
+    assert [p.peer_id for p in peers] == [engine_b.peer_id]
+    assert peers[0].is_bootstrap is True
+
+
+def test_nickname_exchange_and_change_propagate_without_a_dm(engines):
+    engine_a, engine_b = engines
+    sub_a = engine_a.subscribe()
+    try:
+        engine_a.connect(engine_b.dial_multiaddr).result(timeout=15)
+        peers = engine_a.list_peers().result(timeout=5)
+        bob = next(peer for peer in peers if peer.peer_id == engine_b.peer_id)
+        assert bob.nickname == "bob"
+        assert bob.dm_open is False
+        assert bob.is_bootstrap is False
+
+        engine_b.set_nickname("robert").result(timeout=10)
+        deadline = time.monotonic() + 5
+        update_event = None
+        while time.monotonic() < deadline and update_event is None:
+            event = sub_a.poll()
+            if (
+                isinstance(event, PeerUpEvent)
+                and event.peer_id == engine_b.peer_id
+                and event.nickname == "robert"
+            ):
+                update_event = event
+            elif event is None:
+                time.sleep(0.02)
+
+        peers = engine_a.list_peers().result(timeout=5)
+        bob = next(peer for peer in peers if peer.peer_id == engine_b.peer_id)
+        assert bob.nickname == "robert"
+        assert bob.dm_open is False
+        assert update_event is not None
+    finally:
+        sub_a.close()
 
 
 def test_dm_history_is_persisted_encrypted(engines):
@@ -353,8 +408,21 @@ def test_subscriptions_are_independent(engines):
         first = one.get(timeout=5)
         second = two.get(timeout=5)
         assert isinstance(first, PeerUpEvent) and isinstance(second, PeerUpEvent)
+        # Connect may now publish a second PeerUpEvent when the nickname
+        # exchange fills in the peer's name.
+        while two.poll() is not None:
+            pass
         one.close()
-        assert two.poll() is None
+        engine_b.set_nickname("bobby").result(timeout=10)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            event = two.poll()
+            if isinstance(event, PeerUpEvent) and event.nickname == "bobby":
+                break
+            if event is None:
+                time.sleep(0.02)
+        else:
+            raise AssertionError("remaining subscription missed nickname update")
     finally:
         one.close()
         two.close()

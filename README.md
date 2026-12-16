@@ -31,7 +31,23 @@ python -m safechat
 
 ## Usage
 
-When the CLI starts, you'll see a rich header with available commands, then `safechat> ` prompt.
+When the CLI starts, you'll see a rich header with available commands, then a
+`safechat> ` prompt. Incoming messages are displayed while the prompt is idle;
+you do not need to press Enter to refresh them. `/dm` accepts a full peer ID or
+a unique prefix of at least 10 characters (the CLI resolves prefixes to the
+full peer ID before opening the DM).
+
+### Tkinter demo
+
+The optional desktop demo uses the same thread-safe `ChatEngine` API as the CLI:
+
+```bash
+python -m safechat.ui.tkinter_demo
+```
+
+Enter a peer ID or full `/ip4/.../tcp/.../p2p/<peer-id>` multiaddr, open the DM,
+then send messages from the bottom input. Incoming DMs are shown in the window
+and become the active reply target. It accepts the same startup flags as the CLI.
 
 ### Commands
 
@@ -54,17 +70,21 @@ When the CLI starts, you'll see a rich header with available commands, then `saf
 ### mDNS LAN Discovery
 
 Run two instances on the same LAN. Each will see the other's peer ID via mDNS.
-Try:
+Each instance needs its **own identity**, otherwise both default to the same
+profile and share one peer ID / multiaddr. Create one for Terminal B with
+`--new`; the app prints its generated profile name:
 
 1. Terminal A: `python -m safechat`
-2. Terminal B: `python -m safechat`
+2. Terminal B: `python -m safechat --new`
 3. In Terminal B, type `/discover` — you should see Terminal A's peer ID
+4. To reuse Terminal B's identity later, start with
+   `python -m safechat --identity <printed-name>`.
 
 ### 1:1 DM Walkthrough
 
 1. In Terminal A: `/nick Alice`
 2. In Terminal B: `/nick Bob`
-3. In Terminal A: `/dm <Bob's 8-char peer ID prefix>` — opens a DM session
+3. In Terminal A: `/dm <Bob's unique 10+ character peer ID prefix>` — opens a DM session
 4. Messages typed in either terminal appear in the other
 
 ### Group Chat Walkthrough
@@ -76,6 +96,19 @@ Try:
 ## Configuration
 
 Data directory: `~/.safechat` (override with `SAFECHAT_HOME` env var).
+
+CLI flags:
+- `--new` — create and start a new persistent identity profile
+- `--identity NAME` — select an existing profile (use `--list-identities` to list them)
+- `--list-identities` — show profile names and exit
+- `--data-dir DIR` — use a specific profile root (overrides `SAFECHAT_HOME`)
+- `--port N` — fixed TCP listen port (default `0` = pick a free port automatically)
+
+Profile descriptor files live in `~/.safechat/identities/`; key and history data
+live under `~/.safechat/profiles/<name>/`. The default profile keeps using the
+legacy `~/.safechat` data directory, preserving existing identities. `--new`
+creates a persistent profile (not a temporary one), whose name can be selected
+again with `--identity`.
 
 Files:
 - `identity/libp2p.key` — libp2p private key (stable peer ID)

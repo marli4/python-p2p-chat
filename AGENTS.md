@@ -1,3 +1,4 @@
 - Read SPEC.md, PLAN.md and PROGRESS.md; make the first undone task from PLAN.md, after that, change PROGRESS.md
 - Do not change SPEC.md and PLAN.md without persmission
 - Do not delete SPEC.md, PLAN.md, PROGRESS.md and AGENTS.md
+-Do not make any git commits

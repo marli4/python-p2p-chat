@@ -1,5 +1,18 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "websearch": {
+    "provider": "tavily"
+  },
+  "permissions": [
+    {
+      "action": "websearch",
+      "resource": "*",
+      "effect": "allow"
+    }
+  ],
+  "plugins": [
+    "@tavily/opencode-plugin"
+  ],
   "provider": {
     "ollama": {
       "npm": "@ai-sdk/openai-compatible",

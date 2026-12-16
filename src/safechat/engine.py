@@ -45,8 +45,9 @@ from libp2p.peer.peerinfo import info_from_p2p_addr
 from multiaddr import Multiaddr
 
 from safechat.chat.dm import DMService
-from safechat.chat.group import GroupMessage, GroupService
+from safechat.chat.group import MAX_NICKNAME_LEN, GroupMessage, GroupService
 from safechat.chat.history import HistoryEntry, HistoryStore
+from safechat.chat.nick import NickService
 from safechat.config import Config
 from safechat.discovery import DiscoveredPeer, DiscoveryService
 from safechat.identity import (
@@ -161,6 +162,10 @@ class PeerInfo:
     nickname: str | None = None
     multiaddr: str | None = None
     dm_open: bool = False
+    #: True for public DHT bootstrap nodes (infrastructure connections the
+    #: DHT opens automatically). These are not chat peers; the UI hides or
+    #: collapses them so real peers are not buried.
+    is_bootstrap: bool = False
 
 
 def _peer_id(value: libp2p.ID | str) -> libp2p.ID:
@@ -269,10 +274,12 @@ class ChatEngine:
         self._identity: Identity | None = None
         self._host: libp2p.IHost | None = None
         self._dm: DMService | None = None
+        self._nick: NickService | None = None
         self._group: GroupService | None = None
         self._discovery: DiscoveryService | None = None
         self._history: HistoryStore | None = None
         self._peers: dict[str, PeerInfo] = {}
+        self._explicit_peers: set[str] = set()
 
     # -- public properties ---------------------------------------------------
 
@@ -325,6 +332,7 @@ class ChatEngine:
         self._token = None
         self._wake = None
         self._peers.clear()
+        self._explicit_peers.clear()
         self._thread = threading.Thread(
             target=self._thread_main, name="safechat-engine", daemon=True
         )
@@ -481,6 +489,7 @@ class ChatEngine:
             self._token = None
             self._wake = None
             self._dm = None
+            self._nick = None
             self._host = None
 
     async def _main(self) -> None:
@@ -502,6 +511,8 @@ class ChatEngine:
                 on_error=self._on_dm_error,
             )
             await stack.enter_async_context(dm)
+            nick = NickService(host, identity, on_nick=self._on_nick)
+            await stack.enter_async_context(nick)
             group = GroupService(
                 host,
                 identity,
@@ -511,6 +522,7 @@ class ChatEngine:
             await stack.enter_async_context(group)
             self._host = host
             self._dm = dm
+            self._nick = nick
             self._group = group
             if config.enable_discovery:
                 discovery = DiscoveryService(
@@ -522,13 +534,18 @@ class ChatEngine:
                 await stack.enter_async_context(discovery)
                 self._discovery = discovery
             self._history = HistoryStore(identity, config)
-            self._multiaddrs = [str(addr) for addr in host.get_addrs()]
+            # get_addrs() may already carry a /p2p/<id> suffix; the public
+            # `multiaddrs` property documents bare listen addrs, so strip it.
+            self._multiaddrs = [
+                str(addr).split("/p2p/")[0] for addr in host.get_addrs()
+            ]
             self._dial_multiaddr = str(peer_multiaddr(host))
             self._ready.set()
             try:
                 await self._command_loop()
             finally:
                 self._dm = None
+                self._nick = None
                 self._group = None
                 self._discovery = None
                 self._history = None
@@ -593,7 +610,9 @@ class ChatEngine:
         peer_info = info_from_p2p_addr(Multiaddr(multiaddr))
         await host.connect(peer_info)
         pid = peer_info.peer_id.to_string()
+        self._explicit_peers.add(pid)
         self._remember_peer(pid, multiaddr=str(multiaddr))
+        await self._require_nick().announce(peer_info.peer_id)
 
     async def _cmd_disconnect(self, peer_id: libp2p.ID | str) -> None:
         host = self._require_host()
@@ -605,12 +624,14 @@ class ChatEngine:
         except Exception:  # already gone, or never a direct connection
             log.debug("host.disconnect(%s) failed", pid, exc_info=True)
         self._peers.pop(pid.to_string(), None)
+        self._explicit_peers.discard(pid.to_string())
         self._publish(PeerDownEvent(peer_id=pid.to_string(), reason="disconnect"))
 
     async def _cmd_open_dm(self, peer_id: libp2p.ID | str) -> str:
         dm = self._require_dm()
         pid = _peer_id(peer_id)
         channel = await dm.open_dm(pid)
+        self._explicit_peers.add(pid.to_string())
         self._remember_peer(pid.to_string(), nickname=channel.peer_nickname or None)
         return channel.peer_nickname
 
@@ -620,6 +641,7 @@ class ChatEngine:
         channel = await dm.open_dm(pid)
         await channel.send_text(text)
         pid_str = pid.to_string()
+        self._explicit_peers.add(pid_str)
         self._remember_peer(pid_str, nickname=channel.peer_nickname or None)
         self._publish(
             MessageEvent(
@@ -690,6 +712,14 @@ class ChatEngine:
         channels = {
             pid.to_string(): channel for pid, channel in dm.channels.items()
         }
+        # Peer ids of the configured DHT bootstrap nodes: the DHT dials them
+        # automatically, so they show up as "connected" but are infrastructure,
+        # not chat peers.
+        bootstrap_ids = {
+            addr.rsplit("/p2p/", 1)[1]
+            for addr in self._config.bootstrap_nodes
+            if "/p2p/" in addr
+        }
         rows: list[PeerInfo] = []
         for pid in sorted(connected | channels.keys()):
             channel = channels.get(pid)
@@ -699,20 +729,33 @@ class ChatEngine:
                 nickname = channel.peer_nickname
             elif known is not None:
                 nickname = known.nickname
+            # Nicknames alone do not make an anonymous inbound/DHT peer a
+            # chat peer. Only an explicit /connect or opened DM does; this
+            # keeps infrastructure filtering stable after nickname exchange.
+            is_infra = pid in bootstrap_ids or (
+                pid not in self._explicit_peers and channel is None
+            )
             rows.append(
                 PeerInfo(
                     peer_id=pid,
                     nickname=nickname,
                     multiaddr=known.multiaddr if known is not None else None,
                     dm_open=channel is not None,
+                    is_bootstrap=is_infra,
                 )
             )
+        # Chat peers first, infrastructure last.
+        rows.sort(key=lambda r: (r.is_bootstrap, r.peer_id))
         return rows
 
     async def _cmd_set_nickname(self, nickname: str) -> None:
         name = nickname.strip()
         if not name:
             raise ValueError("nickname must not be empty")
+        if len(name.encode("utf-8")) > MAX_NICKNAME_LEN:
+            raise ValueError(
+                f"nickname must be at most {MAX_NICKNAME_LEN} UTF-8 bytes"
+            )
         identity = self._identity
         if identity is None:
             raise RuntimeError("engine has no identity")
@@ -720,7 +763,10 @@ class ChatEngine:
         self._identity = updated
         self._nickname = name
         self._require_dm().set_identity(updated)
+        nick = self._require_nick()
+        nick.set_identity(updated)
         self._require_group().set_identity(updated)
+        await nick.broadcast()
 
     def _require_host(self) -> libp2p.IHost:
         if self._host is None:
@@ -736,6 +782,11 @@ class ChatEngine:
         if self._group is None:
             raise RuntimeError("engine group service is not running")
         return self._group
+
+    def _require_nick(self) -> NickService:
+        if self._nick is None:
+            raise RuntimeError("engine nickname service is not running")
+        return self._nick
 
     def _require_history(self) -> HistoryStore:
         if self._history is None:
@@ -793,11 +844,23 @@ class ChatEngine:
         if (nickname and nickname != known.nickname) or (
             multiaddr and multiaddr != known.multiaddr
         ):
-            self._peers[peer_id] = replace(
+            updated = replace(
                 known,
                 nickname=nickname or known.nickname,
                 multiaddr=multiaddr or known.multiaddr,
             )
+            self._peers[peer_id] = updated
+            self._publish(
+                PeerUpEvent(
+                    peer_id=peer_id,
+                    nickname=updated.nickname,
+                    multiaddr=updated.multiaddr,
+                )
+            )
+
+    def _on_nick(self, peer_id: libp2p.ID, nickname: str) -> None:
+        """Record a remote nickname learned from the best-effort nick protocol."""
+        self._remember_peer(peer_id.to_string(), nickname=nickname)
 
     async def _on_dm_message(self, channel, text: str) -> None:
         peer_id = channel.peer_id.to_string()

@@ -99,7 +99,10 @@ def peer_multiaddr(host: libp2p.IHost) -> Multiaddr:
         if "/ip4/127.0.0.1/" in s or "/ip6/::1/" in s:
             chosen = addr
             break
-    return chosen.encapsulate(f"/p2p/{host.get_id().to_string()}")
+    # get_addrs() already appends /p2p/<id> in this py-libp2p version; strip
+    # any existing /p2p/... segment first so we never return a doubled suffix.
+    base = str(chosen).split("/p2p/")[0]
+    return Multiaddr(f"{base}/p2p/{host.get_id().to_string()}")
 
 
 async def wait_for_identify(

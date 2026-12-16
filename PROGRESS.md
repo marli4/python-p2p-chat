@@ -1,6 +1,6 @@
 # PROGRESS — safechat
 
-Last updated: 2026-12-13 (T13 done)
+Last updated: 2026-12-16 (CLI status line cleanup)
 
 ## Status
 
@@ -17,9 +17,13 @@ Last updated: 2026-12-13 (T13 done)
 | T9 Discovery | **done** | `discovery.py`: mDNS (LAN) + Kademlia DHT provider records (WAN), bootstrap dialing, offline degradation via `DiscoveryStatusEvent`; engine `discover()` + `PeerDiscoveredEvent`, `Config.enable_discovery`; 4 discovery tests + engine test; suite 68 passed |
 | T10 Encrypted history | **done** | `chat/history.py`: AES-GCM append-only encrypted logs per conversation; HKDF key from identity E2EE; `history(n)` tolerant of corrupt files; 13 unit + 2 engine integration tests; suite 82 passed. Started T11 (CLI) |
 | T11 CLI TUI | **done** | rich-powered CLI TUI; `python -m safechat` presents `safechat> ` prompt; all commands functional; mDNS discovery works; 82/82 tests passing |
-| T12 Tkinter demo frontend | not started | independent |
+| T12 Tkinter demo frontend | **done** | `ui/tkinter_demo.py` drives ChatEngine through the event subscription API; headless event-bridge integration test passes |
 | T13 README & scenario | **done** | README + manual test scenario copy-paste verified on fresh clone |
-| T14 Full verification | not started | |
+| T14 Full verification | **done** | 101/101 tests passing after T12 and follow-up fixes; rich CLI TUI; mDNS discovery; 1:1 DM + group walkthroughs; README.md and PROJECT_STRUCTURE.md |
+| Follow-up: persistent identity profiles | **done** | `--new` creates a reusable profile; `--identity NAME` selects it; `--list-identities` lists profile files |
+| Follow-up: nickname propagation | **done** | `/safechat/nick/1.0.0` announces and refreshes nicknames without opening a DM |
+| Follow-up: live CLI event display | **done** | prompt_toolkit input continues polling and rendering engine events while waiting for input |
+| Follow-up: CLI status line | **done** | initializes the local nickname and omits the connected-peer list from the prompt status |
 
 ## Notes / decisions
 
@@ -123,3 +127,137 @@ Last updated: 2026-12-13 (T13 done)
 - 2026-12-13: T13 done — README.md written at project root with install steps, run
   instructions, manual test scenario (2-terminal 1:1 + group walkthrough, discovery),
   and documented limitations; copy-paste verified on fresh clone. 82/82 tests passing.
+
+- 2026-12-13: T14 done — final verification: all 82/82 tests passing; CLI TUI functional;
+  mDNS discovery; 1:1 DM + group chat walkthroughs; README.md and PROJECT_STRUCTURE.md
+  written and verified. CLI log cleanup: `__main__.py` now sets libp2p py-loggers
+  (libp2p.transport.manager, libp2p.host.basic_host, libp2p.protocol_muxer.multiselect_client,
+  libp2p.network.swarm, libp2p.network.auto_connector, libp2p.transport.tcp.tcp,
+  libp2p.kad_dht.peer_routing, multiaddr, idna) to CRITICAL, eliminating the
+  `TransportManager.transport_for_dialing: no transport found...` flood,
+  `--- Logging error ---` (BinaryParseError from MultiAddr `*.libp2p.direct`
+  IDNA), and `Failed to open stream to ...` / `MultiselectClient handshake: read
+  failed...` / `failed to upgrade security for peer...` messages. CLI exit now
+  calls `engine.stop(wait=False)` (engine thread is a daemon; blocking stop
+  hung >15s because the DiscoveryService cleanup is slow). CLI output is clean.
+
+- 2026-12-13: /discover now also initiates connections: the CLI's /discover
+  command lists discovered peers (as before) and, for each peer with a
+  dialable multiaddr, fires engine.connect() on it ("Connect initiated to
+  <id>..."). This lets two instances on the same LAN discover each other
+  via /discover and auto-connect (then /peers and DM via /dm <id>).
+  Tests: 82/82 still passing.
+
+- 2026-12-13: Fixed "two terminals have the same multiaddr". Root cause: both
+  instances defaulted to ~/.safechat, sharing one persisted identity (same peer
+  ID, same dial multiaddr). Fixes: (1) `__main__.py` `_make_config()` now parses
+  CLI args `--data-dir DIR`, `--port N`, and `--new` (fresh random data dir
+  under temp) so a second terminal gets its own personality; (2) `node.py`
+  `peer_multiaddr()` strips any existing `/p2p/<id>` segment from the chosen
+  listen addr before re-appending, fixing a doubled `/p2p/.../p2p/...` suffix
+  (this py-libp2p's `host.get_addrs()` already includes it); (3) `engine.py`
+  `multiaddrs` property now matches its docstring (bare listen addrs, /p2p
+  stripped). Verified in-process: two engines with separate data dirs get
+  different peer IDs/multiaddrs, and identity persists per data dir across
+  restarts. README updated (2-terminal walkthrough uses `--new` for terminal B;
+  Configuration section documents the flags). Suite: 82/82 passing.
+
+- 2026-12-13: Fixed "`--new` does not make a fresh personality". Root cause:
+  the `safechat-cli` console script (`ui/cli.py:main`) built its own Config and
+  ignored all CLI args (always `~/.safechat`), and `__main__.py` silently
+  ignored unknown flags, so an unsupported invocation reused the default
+  identity invisibly. Fixes: (1) new shared parser
+  `safechat.config.parse_cli_args(argv)` — handles `--new`, `--data-dir`,
+  `--port`, `-h/--help`, and raises SystemExit(2) on unknown options instead
+  of silently ignoring them; (2) `__main__.py:_make_config()` is now a thin
+  wrapper over it, and `ui/cli.py:main()` uses it too, so both entry points
+  behave identically; (3) both entry points print the active data dir and
+  peer id at startup so the personality is verifiable at a glance; (4) reinstalled
+  the venv (`pip install -e .`) — the `safechat-cli.exe` console script had
+  never been generated before. Verified end-to-end: consecutive `--new` runs
+  (via `python -m safechat`, `python -m safechat.ui.cli`, and
+  `safechat-cli.exe`) each printed a distinct temp data dir and peer id;
+  `--bogus` exits 2 with a usage error; `--help` exits 0. Also converted
+  PROGRESS.md from mixed cp1252/UTF-8 to clean UTF-8. Suite: 82/82 passing.
+
+- 2026-12-13: Fixed "/connect does not work" report (the connect actually
+  succeeded — the UX hid it). Three bugs: (1) the CLI status bar seeded
+  `state.peers` once at startup and never updated it, so it always showed
+  `(no peers)` even after a successful connect; (2) `/peers` listed every
+  connected libp2p peer, flooding the list with DHT infrastructure (public
+  bootstrap nodes + anonymous Kademlia routing peers) and burying the real
+  chat peer; (3) `/connect` discarded the future and printed "(future)",
+  giving no success/failure feedback. Fixes: `PeerInfo` gained an
+  `is_bootstrap` flag (engine marks configured bootstrap nodes and any
+  anonymous inbound connection — never /connect'ed, no DM channel, no
+  nickname — as infrastructure and sorts chat peers first); `/peers` and
+  `/nicklist` hide infrastructure behind a "(+N DHT bootstrap node(s)
+  hidden)" summary; `_process_event` now handles PeerUpEvent/PeerDownEvent
+  (keeps the status-bar peer map live), TopicEvent and ErrorEvent;
+  `/connect` awaits the handshake (30s timeout) and reports
+  "Connected to <pid>..." or the failure. New test
+  `test_anonymous_inbound_connection_is_marked_infrastructure` locks in the
+  filtering. Suite: 83/83 passing.
+
+- 2026-12-13: Fixed the "i don't see bob" report — Bob was discovered but
+  unidentifiable and unreachable from the CLI. Root causes and fixes in
+  `src/safechat/ui/cli.py`: (1) every peer rendering used `pid[:8]`, and all
+  libp2p ids share the `16Uiu2HA...` prefix, so Bob and the second local
+  instance looked identical — added `_short()` (head 10 + tail 4, e.g.
+  `16Uiu2HAm...vPbZ`) and replaced every truncation; (2) `/discover`
+  truncated multiaddrs at 60 chars (mid peer id) and auto-"connected" to Qm
+  bootstrap nodes — now prints full id + addr per peer, skips bootstrap
+  nodes, and awaits each connect with a "Connected to ..." result; (3) the
+  CLI had no way to send messages at all: `/dm <pid>` sent an empty DM and
+  plain lines fell through to "Unknown command" — `/dm` now calls
+  `open_dm` (handshake + E2EE, resolves the nickname), `/join` awaits the
+  subscription, and plain text lines are sent via `send_dm`/`send_group` to
+  the current conversation (status bar shows `conv=dm:<short>` /
+  `conv=topic:<name>`; an incoming DM auto-selects it for replies);
+  (4) `/connect`, `/disconnect` and `/dm` accept unique peer-id prefixes
+  resolved against the live peer map + addresses remembered from
+  /discover; (5) the status bar no longer lists bootstrap peers
+  (`bootstrap_ids` seeded from `Config.bootstrap_nodes`), and
+  PeerDiscoveredEvent/DiscoveryStatusEvent render as readable lines instead
+  of raw dataclass reprs. Smoke-tested the piped-stdin loop (plain line
+  without conversation -> hint; /peers, /nicklist, /quit all clean). Suite:
+  83/83 passing. Not committed (per project rules).
+
+- 2026-12-16: T12 done — added `python -m safechat.ui.tkinter_demo`, a small
+  Tkinter frontend with peer-ID/multiaddr DM connect, message send, and an
+  event-subscription poller for incoming messages and engine status events.
+  Incoming DMs become the reply target. Added a headless integration test
+  that drives two ChatEngines and verifies the demo event bridge receives and
+  displays the message; `tests/test_tkinter_demo.py`: 3 passed.
+
+- 2026-12-16: Added persistent named identity profiles. `--new` now creates a
+  unique profile descriptor in `<data-root>/identities/` and starts it;
+  `--identity NAME` reopens it, while `--list-identities` lists available
+  profiles. Key/history data for named profiles live under
+  `<data-root>/profiles/<name>/`; the default profile retains the legacy
+  `<data-root>` location. Both CLI entry points use the shared parser and print
+  the active profile name. Added profile create/select/list/unknown-name tests.
+
+- 2026-12-16: Fixed nickname propagation for connected peers without an active
+  DM. Added the best-effort `/safechat/nick/1.0.0` request/response stream,
+  announce-on-connect and broadcast-on-`/nick`, and refreshed `PeerUpEvent`
+  when a known nickname changes. Infrastructure filtering now depends on an
+  explicit connect/DM marker, not whether a peer has a nickname, preserving
+  `test_anonymous_inbound_connection_is_marked_infrastructure`. Fixed the CLI
+  `/history` call to pass the active DM/group conversation. Two-host nickname
+  tests and engine propagation test added. Fixed and covered the CLI history
+  route for active DM/group conversations. Full suite: 99 passed.
+
+- 2026-12-16: Fixed delayed incoming CLI messages. Replaced the interactive
+  blocking `input()` loop with prompt_toolkit's async prompt and continue
+  draining engine events while the prompt is active; `patch_stdout` keeps
+  Rich output above the prompt. Redirected/piped stdin uses the simple fallback
+  loop because Windows prompt_toolkit output requires a console buffer. Peer
+  ID abbreviations are accepted only when at least 10 characters and unique
+  among known peers, then resolved to the full ID before `/dm`. Added tests for
+  live event polling and short/ambiguous prefix handling. Full suite: 99 passed.
+
+- 2026-12-16: Initialized the CLI status nickname from `ChatEngine.nickname`
+  at startup and removed `peers=...` from the status line while keeping
+  `/peers` and `/nicklist` unchanged. Added regression tests; full suite:
+  101 passed.

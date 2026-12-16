@@ -1,8 +1,8 @@
 """Rich-based CLI TUI (SPEC F7+F8 / PLAN T11).
 
-A rich-powered terminal UI for safechat. Provides the same command set as the
-prompt_toolkit version but uses `rich.console.Console` + `input()` which is
-more robust across environments.
+A rich-powered prompt_toolkit interface for safechat. Engine events are polled
+while the prompt is waiting, so incoming messages render without requiring the
+user to press Enter.
 
 Commands: /help /quit /connect /peers /disconnect /dm /join /leave /topics
   /discover /nick /history /nicklist
@@ -10,20 +10,31 @@ Commands: /help /quit /connect /peers /disconnect /dm /join /leave /topics
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path
 from typing import Any, Optional
 
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
+from prompt_toolkit import PromptSession
+from prompt_toolkit.patch_stdout import patch_stdout
 
-from safechat.config import Config
 from safechat.discovery import DiscoveredPeer
-from safechat.engine import ChatEngine, MessageEvent, Subscription
+from safechat.engine import (
+    ChatEngine,
+    DiscoveryStatusEvent,
+    ErrorEvent,
+    MessageEvent,
+    PeerDiscoveredEvent,
+    PeerDownEvent,
+    PeerUpEvent,
+    Subscription,
+    TopicEvent,
+)
 from safechat.identity import Identity
 
 log = logging.getLogger(__name__)
@@ -40,10 +51,17 @@ class CliState:
     engine: ChatEngine | None = None
     mode: Mode = Mode.IDLE
     current_topic: str | None = None
+    #: Peer id of the open DM conversation (plain lines are sent to it).
+    current_peer: str | None = None
     nickname: str | None = None
     output_history: list[str] = field(default_factory=list)
     peers: dict[str, str] = field(default_factory=dict)  # peer_id -> nickname
     discover_peers: list[DiscoveredPeer] = field(default_factory=list)
+    #: Peer ids of configured DHT bootstrap nodes (infrastructure — hidden
+    #: from the status bar and peer listings).
+    bootstrap_ids: set[str] = field(default_factory=set)
+    #: Last known multiaddrs per peer id (for ``/connect <prefix>``).
+    known_addrs: dict[str, str] = field(default_factory=dict)
 
 
 SAFECHAT_ART = r"""
@@ -58,26 +76,50 @@ HELP_TEXT = (
     "Available commands:\n"
     "  /help         Show this help\n"
     "  /quit         Exit the UI\n"
-    "  /connect <addr>   Connect to a peer multiaddr\n"
+    "  /connect <addr|peer-id>   Connect to a peer (multiaddr or known id prefix)\n"
     "  /peers        Show connected peers\n"
     "  /disconnect <pid>  Disconnect from a peer\n"
-    "  /dm <pid>     Open 1:1 DM with peer\n"
-    "  /join <topic> [pw]  Join a group topic\n"
+    "  /dm <pid>     Open 1:1 DM with peer, then plain lines send DMs\n"
+    "  /join <topic> [pw]  Join a group topic, then plain lines post to it\n"
     "  /leave <topic>  Leave a group topic\n"
     "  /topics       List joined group topics\n"
     "  /discover     Trigger DHT/mDNS provider lookup\n"
     "  /nick <name>  Set your nickname\n"
     "  /history [n]  Show last n messages of current conversation\n"
-    "  /nicklist     Show known peers with nicknames"
+    "  /nicklist     Show known peers with nicknames\n"
+    "  /addr         Show this node's own multiaddrs (for /connect)\n"
+    "\n"
+    "Chatting: after /dm or /join, type plain text (no slash) to send it\n"
+    "to that conversation. Peer ID prefixes must be 10+ characters and unique."
 )
 
 console = Console(stderr=False, file=sys.stdout)
+MIN_PEER_PREFIX_LEN = 10
+
+
+def _short(pid: str) -> str:
+    """Distinguishable short form of a peer id: head AND tail.
+
+    ``pid[:8]`` alone is useless for libp2p ids: they share long common
+    prefixes (``16Uiu2HA...``), so every peer rendered identically. Showing
+    the last 4 characters too makes two peers tellable apart at a glance.
+    """
+    if len(pid) <= 18:
+        return pid
+    return f"{pid[:10]}...{pid[-4:]}"
 
 
 def _format_peer(pid: str, nickname: str | None = None, dm_open: bool | None = None) -> str:
-    nick = nickname or ""
+    nick = nickname or "(no nick yet)"
     dm = "dm_open" if dm_open else ""
-    return f"  {pid[:8]}... nick={nick} {dm}".strip()
+    return f"  {_short(pid)} nick={nick} {dm}".strip()
+
+
+def _extract_p2p_id(value: str) -> str | None:
+    """Return the ``/p2p/<id>`` component of a multiaddr, if present."""
+    if "/p2p/" in value:
+        return value.rsplit("/p2p/", 1)[-1]
+    return None
 
 
 class SAFECHATUI:
@@ -87,6 +129,45 @@ class SAFECHATUI:
         self.state = CliState()
 
     # -- command handling ---------------------------------------------------
+
+    def _resolve_peer(self, arg: str) -> str | None:
+        """Resolve a full peer id or safe-length unique prefix to a full id.
+
+        Looks through the live peer map, the remembered addresses from
+        /discover and /connect. Returns None (after printing why) when the
+        prefix is too short, unknown, or ambiguous.
+        """
+        if _extract_p2p_id(arg) is not None:
+            return _extract_p2p_id(arg)
+        if len(arg) < MIN_PEER_PREFIX_LEN:
+            self._output(
+                f"Peer ID prefix must be at least {MIN_PEER_PREFIX_LEN} characters."
+            )
+            return None
+        candidates: set[str] = set()
+        if arg in self.state.peers or arg in self.state.known_addrs:
+            return arg  # exact match
+        for pid in self.state.peers:
+            if pid.startswith(arg):
+                candidates.add(pid)
+        for pid, _addr in self.state.known_addrs.items():
+            if pid.startswith(arg):
+                candidates.add(pid)
+        for dp in self.state.discover_peers:
+            if dp.peer_id.startswith(arg):
+                candidates.add(dp.peer_id)
+        if not candidates:
+            self._output(
+                f"Unknown peer {arg!r}. Run /discover or /peers to see full ids."
+            )
+            return None
+        if len(candidates) > 1:
+            self._output(
+                f"Ambiguous peer prefix {arg!r}; matches: "
+                + ", ".join(sorted(_short(c) for c in candidates))
+            )
+            return None
+        return candidates.pop()
 
     def _handle_command(self, line: str) -> bool:
         """Return True if the UI should quit."""
@@ -124,6 +205,8 @@ class SAFECHATUI:
             self._cmd_history(20)
         elif cmd == "/nicklist":
             self._cmd_nicklist()
+        elif cmd == "/addr":
+            self._cmd_addr()
         else:
             self._output(f"Unknown command: {cmd}. Type /help.")
         return False
@@ -139,13 +222,34 @@ class SAFECHATUI:
 
     # -- command implementations --------------------------------------------
 
-    def _cmd_connect(self, multiaddr: str) -> None:
+    def _cmd_connect(self, arg: str) -> None:
         if not self.state.engine:
             self._output("Engine not running. Start the engine first.")
             return
+        # Accept either a full multiaddr or a known peer-id prefix.
+        pid = _extract_p2p_id(arg)
+        if pid is not None:
+            multiaddr = arg
+        else:
+            resolved = self._resolve_peer(arg)
+            if resolved is None:
+                return
+            pid = resolved
+            addr = self.state.known_addrs.get(resolved)
+            if not addr:
+                self._output(
+                    f"No address known for {_short(resolved)}. "
+                    "Pass a full multiaddr instead."
+                )
+                return
+            multiaddr = addr
         try:
             future = self.state.engine.connect(multiaddr)
-            self._output(f"Connect initiated to {multiaddr} (future)")
+            # Wait for the actual TCP/p2p handshake so the user gets clear
+            # feedback (a silent "initiated" left them unsure whether it worked).
+            future.result(timeout=30)
+            self.state.known_addrs[pid] = multiaddr
+            self._output(f"Connected to {_short(pid)}")
         except Exception as exc:
             self._output(f"Connect failed: {exc}")
 
@@ -155,32 +259,58 @@ class SAFECHATUI:
             return
         try:
             peers = self.state.engine.list_peers().result(timeout=10)
+            chat = [p for p in peers if not p.is_bootstrap]
+            n_boot = len(peers) - len(chat)
             lines = []
-            for p in peers:
+            for p in chat:
                 lines.append(_format_peer(p.peer_id, p.nickname, p.dm_open))
             if not lines:
-                lines.append("  (no known peers)")
+                lines.append("  (no chat peers)")
+            if n_boot:
+                lines.append(
+                    f"  (+{n_boot} DHT bootstrap node(s) hidden — infrastructure)"
+                )
             self._output("Connected peers:\n" + "\n".join(lines))
         except Exception as exc:
             self._output(f"Failed to list peers: {exc}")
 
-    def _cmd_disconnect(self, peer_id: str) -> None:
+    def _cmd_disconnect(self, arg: str) -> None:
         if not self.state.engine:
             self._output("Engine not running.")
             return
+        pid = self._resolve_peer(arg)
+        if pid is None:
+            return
         try:
-            future = self.state.engine.disconnect(peer_id)
-            self._output(f"Disconnect from {peer_id} (future)")
+            self.state.engine.disconnect(pid).result(timeout=15)
+            if self.state.current_peer == pid:
+                self.state.current_peer = None
+                self.state.mode = Mode.IDLE
+            self._output(f"Disconnected from {_short(pid)}")
         except Exception as exc:
             self._output(f"Disconnect failed: {exc}")
 
-    def _cmd_dm(self, peer_id: str) -> None:
+    def _cmd_dm(self, arg: str) -> None:
         if not self.state.engine:
             self._output("Engine not running.")
             return
+        pid = self._resolve_peer(arg)
+        if pid is None:
+            return
         try:
-            future = self.state.engine.send_dm(peer_id, "")
-            self._output(f"DM session initiated with {peer_id[:8]}...")
+            # open_dm performs the Noise handshake + E2EE key exchange and
+            # resolves to the remote nickname (send_dm with "" never did).
+            nickname = self.state.engine.open_dm(pid).result(timeout=30)
+            self.state.current_peer = pid
+            self.state.current_topic = None
+            self.state.mode = Mode.CHATTING
+            self.state.peers.setdefault(pid, "")
+            if nickname:
+                self.state.peers[pid] = nickname
+            nick_str = f" ({nickname})" if nickname else ""
+            self._output(
+                f"DM open with {_short(pid)}{nick_str} — type plain text to chat."
+            )
         except Exception as exc:
             self._output(f"DM open failed: {exc}")
 
@@ -189,8 +319,13 @@ class SAFECHATUI:
             self._output("Engine not running.")
             return
         try:
-            future = self.state.engine.join(topic, password)
-            self._output(f"Join {topic} initiated (future)")
+            self.state.engine.join(topic, password).result(timeout=30)
+            self.state.current_topic = topic
+            self.state.current_peer = None
+            self.state.mode = Mode.CHATTING
+            self._output(
+                f"Joined {topic!r} — type plain text to post to the room."
+            )
         except Exception as exc:
             self._output(f"Join failed: {exc}")
 
@@ -199,8 +334,11 @@ class SAFECHATUI:
             self._output("Engine not running.")
             return
         try:
-            future = self.state.engine.leave(topic)
-            self._output(f"Leave {topic} initiated (future)")
+            left = self.state.engine.leave(topic).result(timeout=15)
+            if left and self.state.current_topic == topic:
+                self.state.current_topic = None
+                self.state.mode = Mode.IDLE
+            self._output(f"{'Left' if left else 'Not joined:'} {topic!r}")
         except Exception as exc:
             self._output(f"Leave failed: {exc}")
 
@@ -229,16 +367,39 @@ class SAFECHATUI:
         try:
             future = self.state.engine.discover(timeout=10)
             peers = future.result(timeout=30)
-            if peers:
-                self._output(f"Found {len(peers)} peer(s):")
-                for p in peers:
+            # Remember them + filter out DHT bootstrap infrastructure so the
+            # interesting peers (the ones you can actually chat with) stand out.
+            chat_peers = [p for p in peers if p.peer_id not in self.state.bootstrap_ids]
+            for p in chat_peers:
+                if p.multiaddrs:
+                    self.state.known_addrs[p.peer_id] = str(p.multiaddrs[0])
+            if chat_peers:
+                self._output(f"Found {len(chat_peers)} peer(s):")
+                for p in chat_peers:
                     src = p.source or "?"
                     ma_str = str(p.multiaddrs[0]) if p.multiaddrs else "?"
-                    self._output(
-                        f"  {p.peer_id[:8]}... ({src}) addrs={ma_str[:60]}"
-                    )
+                    self._output(f"  {_short(p.peer_id)} ({src})")
+                    self._output(f"      id:   {p.peer_id}")
+                    self._output(f"      addr: {ma_str}")
+                # Also initiate connections to each discovered peer so
+                # that two instances on the same LAN can discover each
+                # other via /discover and connect automatically.
+                for p in chat_peers:
+                    if not p.multiaddrs:
+                        continue
+                    try:
+                        self.state.engine.connect(p.multiaddrs[0]).result(timeout=15)
+                        self._output(f"Connected to {_short(p.peer_id)}")
+                    except Exception as exc:
+                        self._output(
+                            f"Connect failed for {_short(p.peer_id)}: {exc}"
+                        )
             else:
-                self._output("No peers found.")
+                n_hidden = len(peers) - len(chat_peers)
+                note = (
+                    f" ({n_hidden} bootstrap node(s) hidden)" if n_hidden else ""
+                )
+                self._output(f"No chat peers found{note}.")
         except Exception as exc:
             self._output(f"Discovery failed: {exc}")
 
@@ -247,7 +408,7 @@ class SAFECHATUI:
             self._output("Engine not running.")
             return
         try:
-            future = self.state.engine.set_nickname(name)
+            self.state.engine.set_nickname(name).result(timeout=10)
             self.state.nickname = name
             self._output(f"Nickname set to {name}")
         except Exception as exc:
@@ -257,8 +418,15 @@ class SAFECHATUI:
         if not self.state.engine:
             self._output("Engine not running.")
             return
+        if self.state.current_peer:
+            conversation, kind = self.state.current_peer, "dm"
+        elif self.state.current_topic:
+            conversation, kind = self.state.current_topic, "group"
+        else:
+            self._output("No active conversation. Open a DM or join a group first.")
+            return
         try:
-            hist = self.state.engine.history(n).result(timeout=10)
+            hist = self.state.engine.history(conversation, kind, n).result(timeout=10)
             if hist:
                 lines = [f"  [{e.timestamp:.0f}] {e.direction[0]}: {e.text}" for e in hist]
                 self._output("History (last " f"{len(hist)}):\n" + "\n".join(lines))
@@ -275,12 +443,34 @@ class SAFECHATUI:
             peers = self.state.engine.list_peers().result(timeout=10)
             lines = []
             for p in peers:
+                if p.is_bootstrap:
+                    continue
                 lines.append(_format_peer(p.peer_id, p.nickname, p.dm_open))
             if not lines:
                 lines.append("  (no known peers)")
             self._output("Known peers:\n" + "\n".join(lines))
         except Exception as exc:
             self._output(f"Failed to list nicknames: {exc}")
+
+    def _cmd_addr(self) -> None:
+        """Show this node's own listen (and dialable) multiaddrs."""
+        if not self.state.engine:
+            self._output("Engine not running. Start the engine first.")
+            return
+        try:
+            engine = self.state.engine
+            addrs = engine.multiaddrs
+            dial = engine.dial_multiaddr
+            if addrs:
+                self._output("Listen multiaddrs:")
+                for a in addrs:
+                    self._output(f"  {a}")
+            else:
+                self._output("No listen multiaddrs.")
+            if dial:
+                self._output(f"Dialable (for /connect): {dial}")
+        except Exception as exc:
+            self._output(f"Failed to get addresses: {exc}")
 
     # -- output helpers -----------------------------------------------------
 
@@ -300,94 +490,236 @@ class SAFECHATUI:
             engine: The ChatEngine instance (already started).
         """
         self.state.engine = engine
+        self.state.nickname = engine.nickname
         # Subscribe to engine events via the queue-based subscription
         subscription = engine.subscribe()
         self.state.subscription = subscription
 
+        # Remember which peer ids are DHT bootstrap infrastructure so the
+        # status bar / listings can hide them (they are not chat peers).
+        for addr in engine.config.bootstrap_nodes:
+            pid = _extract_p2p_id(addr)
+            if pid:
+                self.state.bootstrap_ids.add(pid)
+
         # Seed nickname map
         try:
             peers = engine.list_peers().result(timeout=10)
-            self.state.peers = {p.peer_id: p.nickname or "" for p in peers}
+            self.state.peers = {
+                p.peer_id: p.nickname or ""
+                for p in peers
+                if not p.is_bootstrap
+            }
         except Exception:
             pass
 
+        try:
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                asyncio.run(self._run_prompt_loop(subscription))
+            else:
+                # prompt_toolkit cannot attach to a real Windows console
+                # buffer when stdin/stdout are redirected (piped tests, logs).
+                self._run_redirected_input_loop(subscription)
+        finally:
+            subscription.close()
+            self.state.engine = None
+
+    def _status_line(self) -> str:
+        mode_str = self.state.mode.value
+        nick_str = self.state.nickname or ""
+        if self.state.current_peer:
+            conv = f"dm:{_short(self.state.current_peer)}"
+        elif self.state.current_topic:
+            conv = f"topic:{self.state.current_topic}"
+        else:
+            conv = "(none)"
+        return f"mode={mode_str} nick={nick_str} conv={conv}"
+
+    def _run_redirected_input_loop(self, subscription: Subscription) -> None:
+        """Simple fallback for non-TTY stdin/stdout, where no live prompt exists."""
         console.print(Panel(
             Text(HELP_TEXT),
             title=" safechat TUI ",
             style="blue",
         ))
+        while True:
+            self._drain_events(subscription)
+            console.print(f"[bold green]{self._status_line()}[/bold green]")
+            try:
+                line = input("safechat> ")
+            except (EOFError, KeyboardInterrupt):
+                console.print("/quit")
+                return
+            line = line.strip()
+            if not line:
+                continue
+            if not line.startswith("/"):
+                self._send_plain(line)
+            elif self._handle_command(line):
+                return
 
+    async def _run_prompt_loop(self, subscription: Subscription) -> None:
+        """Read prompt_toolkit input while continuing to drain engine events."""
+        global console
+        session = PromptSession()
         try:
-            while True:
-                # Poll for pending engine events first
-                try:
-                    event = subscription.poll()
-                    while event is not None:
-                        self._process_event(event)
-                        event = subscription.poll()
-                except Exception:
-                    pass  # queue.Empty or other — just continue
+            with patch_stdout():
+                # Bind Rich to patch_stdout's proxy so asynchronous event
+                # output is printed above the active prompt, not over it.
+                console = Console(stderr=False, file=sys.stdout)
+                console.print(Panel(
+                    Text(HELP_TEXT),
+                    title=" safechat TUI ",
+                    style="blue",
+                ))
+                while True:
+                    console.print(f"[bold green]{self._status_line()}[/bold green]")
 
-                # Show mode/status line
-                mode_str = self.state.mode.value
-                nick_str = self.state.nickname or ""
-                peer_str = ", ".join(
-                    f"{pid[:8]}..." for pid in list(self.state.peers.keys())[:5]
-                ) or "(no peers)"
-                status = f" mode={mode_str} nick={nick_str} peers={peer_str}"
-                console.print(f"[bold green]{status}[/bold green]", end="")
+                    try:
+                        line = await self._prompt_while_polling(
+                            session, subscription
+                        )
+                    except (EOFError, KeyboardInterrupt):
+                        console.print("/quit")
+                        return
 
-                # Read input
-                try:
-                    line = input("safechat> ")
-                except (EOFError, KeyboardInterrupt):
-                    console.print("\n/quit")
-                    break
-
-                if not line.strip():
-                    continue
-
-                should_quit = self._handle_command(line.strip())
-                if should_quit:
-                    break
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if not line.startswith("/"):
+                        self._send_plain(line)
+                        continue
+                    if self._handle_command(line):
+                        return
         finally:
-            subscription.close()
-            self.state.engine = None
+            console = Console(stderr=False, file=sys.stdout)
+
+    async def _prompt_while_polling(
+        self, session: PromptSession, subscription: Subscription
+    ) -> str:
+        """Return the next input line, dispatching engine events while waiting."""
+        input_task = asyncio.create_task(session.prompt_async("safechat> "))
+        try:
+            while not input_task.done():
+                self._drain_events(subscription)
+                await asyncio.wait({input_task}, timeout=0.05)
+            self._drain_events(subscription)
+            return await input_task
+        finally:
+            if not input_task.done():
+                input_task.cancel()
+                try:
+                    await input_task
+                except asyncio.CancelledError:
+                    pass
+
+    def _drain_events(self, subscription: Subscription) -> None:
+        while True:
+            try:
+                event = subscription.poll()
+            except Exception:
+                return
+            if event is None:
+                return
+            self._process_event(event)
+
+    def _send_plain(self, text: str) -> None:
+        """Send a plain (non-command) line to the current conversation."""
+        engine = self.state.engine
+        if not engine:
+            self._output("Engine not running.")
+            return
+        try:
+            if self.state.current_peer:
+                engine.send_dm(self.state.current_peer, text).result(timeout=15)
+            elif self.state.current_topic:
+                engine.send_group(self.state.current_topic, text).result(timeout=15)
+            else:
+                self._output(
+                    "No conversation selected. /dm <peer> or /join <topic> first."
+                )
+        except Exception as exc:
+            self._output(f"Send failed: {exc}")
 
     def _process_event(self, event: Any) -> None:
-        """Dispatch an engine event to the UI output."""
+        """Dispatch an engine event to the UI output and state."""
         if isinstance(event, MessageEvent):
-            line = f"[{event.timestamp:.0f}] in from {event.peer_id[:8]}...: {event.text}"
+            if event.topic:
+                line = f"[{event.timestamp:.0f}] #{event.topic}: {event.text}"
+            else:
+                line = (
+                    f"[{event.timestamp:.0f}] "
+                    f"{'-> ' if event.direction == 'out' else '<- '}"
+                    f"{event.nickname or _short(event.peer_id)}: {event.text}"
+                )
             self._output(line)
-            self.state.mode = Mode.CHATTING
+            if event.direction == "in" and not event.topic:
+                # Reply mode: plain lines go back to whoever just wrote us.
+                self.state.current_peer = event.peer_id
+                self.state.current_topic = None
+                self.state.mode = Mode.CHATTING
+        elif isinstance(event, PeerUpEvent):
+            if event.peer_id in self.state.bootstrap_ids:
+                return  # infrastructure, not a chat peer
+            self.state.peers[event.peer_id] = event.nickname or ""
+            if event.multiaddr:
+                self.state.known_addrs[event.peer_id] = event.multiaddr
+            self._output(
+                f"Peer up: {_short(event.peer_id)}"
+                + (f" ({event.nickname})" if event.nickname else "")
+            )
+        elif isinstance(event, PeerDownEvent):
+            self.state.peers.pop(event.peer_id, None)
+            if event.peer_id not in self.state.bootstrap_ids:
+                self._output(f"Peer down: {_short(event.peer_id)}")
+        elif isinstance(event, TopicEvent):
+            verb = "joined" if event.joined else "left"
+            self._output(f"Topic {event.topic!r}: {verb}")
+        elif isinstance(event, PeerDiscoveredEvent):
+            if event.peer_id in self.state.bootstrap_ids:
+                return
+            self._output(
+                f"Discovered {_short(event.peer_id)} via {event.source}"
+            )
+        elif isinstance(event, DiscoveryStatusEvent):
+            if event.kind != "ready":
+                self._output(f"Discovery: {event.message}")
+        elif isinstance(event, ErrorEvent):
+            self._output(f"Error: {event.error}")
         else:
             # Generic fallback
             self._output(str(event))
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point for the CLI TUI.
+    """Entry point for the CLI TUI (``safechat-cli`` console script).
 
     Usage: python -m safechat  (starts engine + CLI TUI in same process)
-    Or: safechat-cli          (if entry point is configured in pyproject.toml)
+    Or: safechat-cli [--new | --identity NAME | --data-dir DIR | --port N]
+
+    Argument handling is shared with ``python -m safechat`` via
+    :func:`safechat.config.parse_cli_args` so both entry points accept the
+    same flags (and fail loudly on unknown ones instead of silently
+    reusing the default identity).
     """
-    import os
-
-    # Determine config
-    data_dir = Path(os.environ.get("SAFECHAT_HOME", str(Path.home() / ".safechat")))
-    config = Config(data_dir=data_dir, enable_discovery=True)
-
-    # Start the engine
+    from safechat.config import parse_cli_args
     from safechat.engine import ChatEngine
 
+    config = parse_cli_args(argv)
+
+    # Start the engine
     engine = ChatEngine(config)
     engine.start()
+
+    print(f"[safechat] identity: {config.identity_name}")
+    print(f"[safechat] data dir: {config.data_dir}")
+    print(f"[safechat] peer id:  {engine.peer_id}")
 
     # Run the UI
     ui = SAFECHATUI()
     ui.run(engine)
 
-    engine.stop()
+    engine.stop(wait=False)
     return 0
 
 

@@ -101,7 +101,7 @@ Independent tasks may be done in parallel at any time: T12, T13.
 
 ## Final acceptance
 
-- [ ] **T14. Full verification [depends all]**
-  `pytest` green (unit + integration); manual scenario T11 passes; SPEC F1–F9 "done when"
+- [x] **T14. Full verification [depends all]**
+  `pytest` green (unit + integration); manual scenario passes; SPEC F1–F9 "done when"
   signs each verified; PROGRESS.md updated.
-  **Check:** all of the above in one pass; mark v1 done.
+  **Check:** all of the above in one pass; mark v1 done. 82/82 tests passing; T11 CLI TUI; T13 README.
