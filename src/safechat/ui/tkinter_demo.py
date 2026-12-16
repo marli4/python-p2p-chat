@@ -34,6 +34,20 @@ log = logging.getLogger(__name__)
 NAV_TABS = ("DMs", "Topics", "Peers")
 MIN_PEER_PREFIX_LEN = 10
 AUTO_DISCOVERY_INTERVAL_MS = 60_000
+PALETTE = {
+    "background": "#1b1b1b",
+    "sidebar": "#242424",
+    "panel": "#303030",
+    "panel_hover": "#414141",
+    "input": "#292929",
+    "border": "#555555",
+    "text": "#f4f4f4",
+    "muted": "#c2c2c2",
+    "accent": "#f2f2f2",
+    "accent_hover": "#d9d9d9",
+    "accent_text": "#191919",
+}
+FONT = "Segoe UI"
 
 
 @dataclass
@@ -84,6 +98,205 @@ def _event_text(event: object) -> str | None:
     return None
 
 
+class PillButton:
+    """Canvas-drawn rounded button so the shape is consistent on every OS."""
+
+    def __init__(
+        self,
+        tk: Any,
+        parent: Any,
+        text: str,
+        command: Callable[[], None],
+        *,
+        variant: str = "secondary",
+        canvas_bg: str,
+        width: int | None = None,
+        height: int = 36,
+    ) -> None:
+        self.tk = tk
+        self.text = text
+        self.command = command
+        self.variant = variant
+        self.canvas_bg = canvas_bg
+        self.height = height
+        self.width = width or max(82, len(text) * 7 + 28)
+        self._active = False
+        self._hover = False
+        self.canvas = tk.Canvas(
+            parent,
+            width=self.width,
+            height=height,
+            background=canvas_bg,
+            highlightthickness=0,
+            borderwidth=0,
+            cursor="hand2",
+        )
+        self.canvas.bind("<Configure>", self._redraw)
+        self.canvas.bind("<Enter>", self._on_enter)
+        self.canvas.bind("<Leave>", self._on_leave)
+        self.canvas.bind("<Button-1>", self._invoke)
+        self._redraw()
+
+    def pack(self, *args: Any, **kwargs: Any) -> Any:
+        return self.canvas.pack(*args, **kwargs)
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        self._redraw()
+
+    def _colors(self) -> tuple[str, str, str]:
+        if self.variant == "primary" or (self.variant == "nav" and self._active):
+            fill = PALETTE["accent_hover"] if self._hover else PALETTE["accent"]
+            return fill, PALETTE["accent_text"], fill
+        fill = PALETTE["panel_hover"] if self._hover else PALETTE["panel"]
+        return fill, PALETTE["text"], fill
+
+    def _redraw(self, _event: object = None) -> None:
+        width = max(self.width, self.canvas.winfo_width())
+        height = max(self.height, self.canvas.winfo_height())
+        radius = height / 2
+        fill, foreground, outline = self._colors()
+        points = (
+            radius, 1,
+            width - radius, 1,
+            width - 1, 1,
+            width - 1, radius,
+            width - 1, height - radius,
+            width - 1, height - 1,
+            width - radius, height - 1,
+            radius, height - 1,
+            1, height - 1,
+            1, height - radius,
+            1, radius,
+            1, 1,
+        )
+        self.canvas.delete("pill")
+        self.canvas.create_polygon(
+            points,
+            smooth=True,
+            splinesteps=20,
+            fill=fill,
+            outline=outline,
+            width=1,
+            tags="pill",
+        )
+        self.canvas.create_text(
+            width / 2,
+            height / 2,
+            text=self.text,
+            fill=foreground,
+            font=(FONT, 9, "bold"),
+            tags="pill",
+        )
+
+    def _on_enter(self, _event: object = None) -> None:
+        self._hover = True
+        self._redraw()
+
+    def _on_leave(self, _event: object = None) -> None:
+        self._hover = False
+        self._redraw()
+
+    def _invoke(self, _event: object = None) -> None:
+        self.command()
+
+
+class PillEntry:
+    """Borderless entry inset into a canvas-drawn rounded input background."""
+
+    def __init__(
+        self,
+        tk: Any,
+        parent: Any,
+        *,
+        canvas_bg: str,
+        width: int = 20,
+        height: int = 38,
+        textvariable: Any = None,
+        state: str = "normal",
+    ) -> None:
+        self.tk = tk
+        self.frame = tk.Frame(parent, background=canvas_bg, width=width * 8 + 24, height=height)
+        self.frame.pack_propagate(False)
+        self.canvas = tk.Canvas(
+            self.frame,
+            background=canvas_bg,
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self.entry = tk.Entry(
+            self.frame,
+            textvariable=textvariable,
+            state=state,
+            background=PALETTE["input"],
+            foreground=PALETTE["text"],
+            insertbackground=PALETTE["text"],
+            selectbackground=PALETTE["accent"],
+            selectforeground=PALETTE["accent_text"],
+            readonlybackground=PALETTE["input"],
+            disabledbackground=PALETTE["input"],
+            disabledforeground=PALETTE["muted"],
+            borderwidth=0,
+            highlightthickness=0,
+            font=(FONT, 10),
+        )
+        self.entry.place(x=12, y=5, relwidth=1, width=-24, height=height - 10)
+        self.entry.bind("<FocusIn>", self._redraw, add="+")
+        self.entry.bind("<FocusOut>", self._redraw, add="+")
+        self.canvas.bind("<Configure>", self._redraw)
+        self._redraw()
+
+    def _redraw(self, _event: object = None) -> None:
+        width = max(1, self.frame.winfo_width())
+        height = max(1, self.frame.winfo_height())
+        radius = height / 2
+        focused = self.entry.focus_get() is self.entry
+        outline = PALETTE["text"] if focused else PALETTE["border"]
+        points = (
+            radius, 1,
+            width - radius, 1,
+            width - 1, 1,
+            width - 1, radius,
+            width - 1, height - radius,
+            width - 1, height - 1,
+            width - radius, height - 1,
+            radius, height - 1,
+            1, height - 1,
+            1, height - radius,
+            1, radius,
+            1, 1,
+        )
+        self.canvas.delete("pill")
+        self.canvas.create_polygon(
+            points,
+            smooth=True,
+            splinesteps=20,
+            fill=PALETTE["input"],
+            outline=outline,
+            width=1,
+            tags="pill",
+        )
+
+    def pack(self, *args: Any, **kwargs: Any) -> Any:
+        return self.frame.pack(*args, **kwargs)
+
+    def get(self) -> str:
+        return self.entry.get()
+
+    def delete(self, *args: Any) -> Any:
+        return self.entry.delete(*args)
+
+    def insert(self, *args: Any) -> Any:
+        return self.entry.insert(*args)
+
+    def configure(self, **kwargs: Any) -> Any:
+        return self.entry.configure(**kwargs)
+
+    def bind(self, *args: Any, **kwargs: Any) -> Any:
+        return self.entry.bind(*args, **kwargs)
+
+
 class TkinterDemo:
     """A GUI frontend over the thread-safe :class:`ChatEngine` API."""
 
@@ -117,6 +330,7 @@ class TkinterDemo:
             tuple[str, Any, Callable[[Any], None] | None, Exception | None]
         ] = queue.Queue()
 
+        self._configure_theme()
         root.title("safechat")
         root.geometry("1120x720")
         root.minsize(850, 560)
@@ -136,114 +350,356 @@ class TkinterDemo:
         self.root.after(100, self._poll)
         self.root.after(500, self._automatic_discover)
 
+    def _configure_theme(self) -> None:
+        """Apply a portable, high-contrast dark theme using ttk's clam theme."""
+        tk, ttk, colors = self.tk, self.ttk, PALETTE
+        try:
+            ttk.Style(self.root).theme_use("clam")
+        except tk.TclError:
+            pass
+        style = ttk.Style(self.root)
+        style.configure(
+            ".",
+            background=colors["background"],
+            foreground=colors["text"],
+            font=(FONT, 10),
+        )
+        style.configure("TFrame", background=colors["background"])
+        style.configure("Root.TFrame", background=colors["background"])
+        style.configure("Header.TFrame", background=colors["background"])
+        style.configure("Sidebar.TFrame", background=colors["sidebar"])
+        style.configure("SidebarContent.TFrame", background=colors["sidebar"])
+        style.configure("Peer.TFrame", background=colors["panel"], padding=8)
+        style.configure(
+            "TLabel",
+            background=colors["background"],
+            foreground=colors["text"],
+            font=(FONT, 10),
+        )
+        style.configure(
+            "Sidebar.TLabel",
+            background=colors["sidebar"],
+            foreground=colors["text"],
+        )
+        style.configure(
+            "Peer.TLabel",
+            background=colors["panel"],
+            foreground=colors["text"],
+            font=(FONT, 9),
+        )
+        style.configure(
+            "Muted.TLabel",
+            foreground=colors["muted"],
+            font=(FONT, 9),
+        )
+        style.configure(
+            "Title.TLabel",
+            background=colors["background"],
+            foreground=colors["text"],
+            font=(FONT, 16, "bold"),
+        )
+        style.configure(
+            "ChatTitle.TLabel",
+            background=colors["background"],
+            foreground=colors["text"],
+            font=(FONT, 13, "bold"),
+            padding=(0, 0, 0, 8),
+        )
+        style.configure(
+            "TButton",
+            background=colors["panel"],
+            foreground=colors["text"],
+            font=(FONT, 9, "bold"),
+            padding=(10, 7),
+            borderwidth=0,
+            focusthickness=2,
+            focuscolor=colors["accent"],
+        )
+        style.map(
+            "TButton",
+            background=[
+                ("disabled", colors["sidebar"]),
+                ("pressed", colors["accent_hover"]),
+                ("active", colors["panel_hover"]),
+            ],
+            foreground=[("disabled", colors["muted"])],
+        )
+        style.configure(
+            "Accent.TButton",
+            background=colors["accent"],
+            foreground=colors["accent_text"],
+            padding=(11, 7),
+        )
+        style.map(
+            "Accent.TButton",
+            background=[
+                ("pressed", colors["accent_hover"]),
+                ("active", colors["accent_hover"]),
+            ],
+            foreground=[("active", colors["accent_text"])],
+        )
+        style.configure(
+            "Nav.TButton",
+            background=colors["sidebar"],
+            foreground=colors["muted"],
+            anchor="w",
+            justify="left",
+            padding=(11, 12),
+            font=(FONT, 9, "bold"),
+        )
+        style.map(
+            "Nav.TButton",
+            background=[("active", colors["panel"])],
+            foreground=[("active", colors["text"])],
+        )
+        style.configure(
+            "NavActive.TButton",
+            background=colors["panel"],
+            foreground=colors["accent"],
+            anchor="w",
+            justify="left",
+            padding=(11, 12),
+            font=(FONT, 9, "bold"),
+        )
+        style.configure(
+            "TEntry",
+            fieldbackground=colors["input"],
+            foreground=colors["text"],
+            insertcolor=colors["text"],
+            padding=(8, 7),
+            borderwidth=1,
+        )
+        style.map(
+            "TEntry",
+            fieldbackground=[("readonly", colors["panel"])],
+            foreground=[("readonly", colors["muted"])],
+        )
+        style.configure("TSeparator", background=colors["border"])
+        self.root.configure(background=colors["background"])
+
+    def _pill_button(
+        self,
+        parent: Any,
+        text: str,
+        command: Callable[[], None],
+        *,
+        variant: str = "secondary",
+        canvas_bg: str | None = None,
+        width: int | None = None,
+    ) -> PillButton:
+        return PillButton(
+            self.tk,
+            parent,
+            text,
+            command,
+            variant=variant,
+            canvas_bg=canvas_bg or PALETTE["background"],
+            width=width,
+        )
+
     # -- layout ------------------------------------------------------------
 
     def _build_widgets(self, scrolledtext: Any) -> None:
         tk, ttk = self.tk, self.ttk
-        outer = ttk.Frame(self.root, padding=8)
+        outer = ttk.Frame(self.root, padding=12, style="Root.TFrame")
         outer.pack(fill=tk.BOTH, expand=True)
 
-        identity_bar = ttk.Frame(outer)
+        identity_bar = ttk.Frame(outer, style="Header.TFrame")
         identity_bar.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(identity_bar, text="Nickname").pack(side=tk.LEFT)
-        self.nickname_entry = ttk.Entry(identity_bar, width=20)
-        self.nickname_entry.insert(0, self._nickname)
-        self.nickname_entry.pack(side=tk.LEFT, padx=(5, 6))
-        ttk.Button(identity_bar, text="Set", command=self.set_nickname).pack(
+        ttk.Label(identity_bar, text="NICKNAME", style="Muted.TLabel").pack(
             side=tk.LEFT
         )
-        ttk.Label(identity_bar, text="Your peer ID").pack(side=tk.LEFT, padx=(16, 5))
-        self.identity_id_entry = ttk.Entry(identity_bar, width=54)
+        self.nickname_entry = PillEntry(
+            tk, identity_bar, canvas_bg=PALETTE["background"], width=20
+        )
+        self.nickname_entry.insert(0, self._nickname)
+        self.nickname_entry.pack(side=tk.LEFT, padx=(5, 6))
+        self._pill_button(
+            identity_bar,
+            "Set",
+            self.set_nickname,
+            variant="primary",
+            canvas_bg=PALETTE["background"],
+            width=64,
+        ).pack(
+            side=tk.LEFT
+        )
+        ttk.Label(
+            identity_bar, text="YOUR PEER ID", style="Muted.TLabel"
+        ).pack(side=tk.LEFT, padx=(16, 5))
+        self.identity_id_entry = PillEntry(
+            tk, identity_bar, canvas_bg=PALETTE["background"], width=54
+        )
         self.identity_id_entry.insert(0, self.engine.peer_id or "")
         self.identity_id_entry.configure(state="readonly")
         self.identity_id_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ttk.Button(identity_bar, text="Copy ID", command=self.copy_identity_id).pack(
-            side=tk.LEFT, padx=(6, 0)
+        self._pill_button(
+            identity_bar,
+            "Copy ID",
+            self.copy_identity_id,
+            canvas_bg=PALETTE["background"],
+            width=88,
+        ).pack(
+            side=tk.LEFT, padx=(8, 0)
         )
-        ttk.Button(identity_bar, text="Addresses", command=self.show_addresses).pack(
+        self._pill_button(
+            identity_bar,
+            "Addresses",
+            self.show_addresses,
+            canvas_bg=PALETTE["background"],
+            width=96,
+        ).pack(
             side=tk.LEFT, padx=(5, 0)
         )
-        ttk.Button(identity_bar, text="Help", command=self.show_help).pack(
+        self._pill_button(
+            identity_bar,
+            "Help",
+            self.show_help,
+            canvas_bg=PALETTE["background"],
+            width=72,
+        ).pack(
             side=tk.LEFT, padx=(5, 0)
         )
 
-        body = ttk.Frame(outer)
+        body = ttk.Frame(outer, style="Root.TFrame")
         body.pack(fill=tk.BOTH, expand=True)
-        sidebar = ttk.Frame(body, width=385)
+        sidebar = ttk.Frame(body, width=385, style="Sidebar.TFrame")
         sidebar.pack(side=tk.LEFT, fill=tk.Y)
         sidebar.pack_propagate(False)
 
-        sidebar_content = ttk.Frame(sidebar)
+        sidebar_content = ttk.Frame(sidebar, style="SidebarContent.TFrame")
         sidebar_content.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._tab_views: dict[str, Any] = {}
         for name in NAV_TABS:
-            self._tab_views[name] = ttk.Frame(sidebar_content, padding=(7, 0, 4, 0))
+            self._tab_views[name] = ttk.Frame(
+                sidebar_content,
+                padding=(10, 8, 8, 8),
+                style="Sidebar.TFrame",
+            )
         self._build_dms_tab(self._tab_views["DMs"])
         self._build_topics_tab(self._tab_views["Topics"])
         self._build_peers_tab(self._tab_views["Peers"])
 
-        tab_bar = ttk.Frame(sidebar, padding=(0, 0, 6, 0))
+        tab_bar = ttk.Frame(
+            sidebar, padding=(6, 8, 6, 8), style="Sidebar.TFrame"
+        )
         tab_bar.pack(side=tk.LEFT, fill=tk.Y, before=sidebar_content)
         self._tab_buttons: dict[str, Any] = {}
         for name in NAV_TABS:
-            button = ttk.Button(
+            button = self._pill_button(
                 tab_bar,
-                text=name,
-                command=lambda selected=name: self._show_tab(selected),
-                width=9,
+                name,
+                lambda selected=name: self._show_tab(selected),
+                variant="nav",
+                canvas_bg=PALETTE["sidebar"],
+                width=94,
             )
-            button.pack(fill=tk.X, pady=(0, 4))
+            button.pack(fill=tk.X, pady=(0, 5))
             self._tab_buttons[name] = button
 
         ttk.Separator(body, orient=tk.VERTICAL).pack(
             side=tk.LEFT, fill=tk.Y, padx=(0, 8)
         )
 
-        chat = ttk.Frame(body)
+        chat = ttk.Frame(body, padding=(14, 8, 4, 4), style="Root.TFrame")
         chat.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.chat_title_var = tk.StringVar(value="Select a DM or topic")
         ttk.Label(
             chat, textvariable=self.chat_title_var, anchor=tk.W,
-            font=("TkDefaultFont", 11, "bold"),
+            style="ChatTitle.TLabel",
         ).pack(fill=tk.X, pady=(0, 6))
         self.transcript = scrolledtext.ScrolledText(
-            chat, state=tk.DISABLED, wrap=tk.WORD, height=20
+            chat,
+            state=tk.DISABLED,
+            wrap=tk.WORD,
+            height=20,
+            background=PALETTE["panel"],
+            foreground=PALETTE["text"],
+            insertbackground=PALETTE["text"],
+            selectbackground=PALETTE["accent_hover"],
+            selectforeground=PALETTE["text"],
+            highlightbackground=PALETTE["border"],
+            highlightcolor=PALETTE["accent"],
+            highlightthickness=1,
+            borderwidth=0,
+            padx=14,
+            pady=12,
+            font=(FONT, 10),
         )
         self.transcript.pack(fill=tk.BOTH, expand=True)
+        self.transcript.vbar.configure(
+            background=PALETTE["panel"],
+            troughcolor=PALETTE["sidebar"],
+            activebackground=PALETTE["accent"],
+            borderwidth=0,
+            highlightthickness=0,
+        )
 
-        chat_actions = ttk.Frame(chat)
-        chat_actions.pack(fill=tk.X, pady=(6, 4))
-        ttk.Button(chat_actions, text="History", command=self.show_history).pack(
+        chat_actions = ttk.Frame(chat, style="Root.TFrame")
+        chat_actions.pack(fill=tk.X, pady=(9, 4))
+        self._pill_button(
+            chat_actions,
+            "History",
+            self.show_history,
+            canvas_bg=PALETTE["background"],
+            width=84,
+        ).pack(
             side=tk.LEFT
         )
-        self.message_entry = ttk.Entry(chat_actions)
-        self.message_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        self.message_entry = PillEntry(
+            tk, chat_actions, canvas_bg=PALETTE["background"], width=32
+        )
+        self.message_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 6))
         self.message_entry.bind("<Return>", self.send_message)
-        ttk.Button(chat_actions, text="Send", command=self.send_message).pack(
+        self._pill_button(
+            chat_actions,
+            "Send",
+            self.send_message,
+            variant="primary",
+            canvas_bg=PALETTE["background"],
+            width=76,
+        ).pack(
             side=tk.RIGHT
         )
 
     def _build_dms_tab(self, frame: Any) -> None:
         ttk = self.ttk
-        ttk.Label(frame, text="Direct messages").pack(anchor="w", pady=(5, 4))
+        ttk.Label(
+            frame, text="DIRECT MESSAGES", style="Sidebar.TLabel"
+        ).pack(anchor="w", pady=(5, 8))
         list_frame, self.dm_listbox = self._make_listbox(frame)
         list_frame.pack(fill=self.tk.BOTH, expand=True)
         self.dm_listbox.bind("<Double-Button-1>", lambda _event: self.open_selected_dm())
-        actions = ttk.Frame(frame)
+        actions = ttk.Frame(frame, style="Sidebar.TFrame")
         actions.pack(fill=self.tk.X, pady=(6, 0))
-        ttk.Button(actions, text="Open", command=self.open_selected_dm).pack(
+        self._pill_button(
+            actions,
+            "Open",
+            self.open_selected_dm,
+            variant="primary",
+            canvas_bg=PALETTE["sidebar"],
+            width=72,
+        ).pack(
             side=self.tk.LEFT
         )
-        ttk.Button(actions, text="History", command=self.show_history).pack(
+        self._pill_button(
+            actions, "History", self.show_history,
+            canvas_bg=PALETTE["sidebar"], width=82,
+        ).pack(
             side=self.tk.LEFT, padx=(5, 0)
         )
-        ttk.Button(actions, text="Disconnect", command=self.disconnect_selected_dm).pack(
+        self._pill_button(
+            actions, "Disconnect", self.disconnect_selected_dm,
+            canvas_bg=PALETTE["sidebar"], width=96,
+        ).pack(
             side=self.tk.RIGHT
         )
 
     def _build_topics_tab(self, frame: Any) -> None:
         ttk = self.ttk
-        ttk.Label(frame, text="Group topics").pack(anchor="w", pady=(5, 4))
+        ttk.Label(frame, text="GROUP TOPICS", style="Sidebar.TLabel").pack(
+            anchor="w", pady=(5, 8)
+        )
         list_frame, self.topic_listbox = self._make_listbox(frame)
         list_frame.pack(fill=self.tk.BOTH, expand=True)
         self.topic_listbox.bind(
@@ -252,29 +708,51 @@ class TkinterDemo:
         self.topic_listbox.bind(
             "<<ListboxSelect>>", self.activate_selected_topic
         )
-        actions = ttk.Frame(frame)
+        actions = ttk.Frame(frame, style="Sidebar.TFrame")
         actions.pack(fill=self.tk.X, pady=(6, 0))
-        ttk.Button(actions, text="Open", command=self.open_selected_topic).pack(
+        self._pill_button(
+            actions, "Open", self.open_selected_topic,
+            variant="primary", canvas_bg=PALETTE["sidebar"], width=72,
+        ).pack(
             side=self.tk.LEFT
         )
-        ttk.Button(actions, text="Join…", command=self.join_topic_dialog).pack(
+        self._pill_button(
+            actions, "Join…", self.join_topic_dialog,
+            canvas_bg=PALETTE["sidebar"], width=76,
+        ).pack(
             side=self.tk.LEFT, padx=(5, 0)
         )
-        ttk.Button(actions, text="Leave", command=self.leave_selected_topic).pack(
+        self._pill_button(
+            actions, "Leave", self.leave_selected_topic,
+            canvas_bg=PALETTE["sidebar"], width=76,
+        ).pack(
             side=self.tk.RIGHT
         )
-        ttk.Button(actions, text="History", command=self.show_history).pack(
+        self._pill_button(
+            actions, "History", self.show_history,
+            canvas_bg=PALETTE["sidebar"], width=82,
+        ).pack(
             side=self.tk.RIGHT, padx=(0, 5)
         )
 
     def _build_peers_tab(self, frame: Any) -> None:
         ttk = self.ttk
-        ttk.Label(frame, text="Known peers").pack(anchor="w", pady=(5, 4))
-        search_row = ttk.Frame(frame)
+        ttk.Label(frame, text="KNOWN PEERS", style="Sidebar.TLabel").pack(
+            anchor="w", pady=(5, 8)
+        )
+        search_row = ttk.Frame(frame, style="Sidebar.TFrame")
         search_row.pack(fill=self.tk.X)
-        ttk.Label(search_row, text="Search").pack(side=self.tk.LEFT)
+        ttk.Label(
+            search_row, text="Search", style="Muted.TLabel"
+        ).pack(side=self.tk.LEFT)
         self.peer_search_var = self.tk.StringVar()
-        search = ttk.Entry(search_row, textvariable=self.peer_search_var)
+        search = PillEntry(
+            self.tk,
+            search_row,
+            canvas_bg=PALETTE["sidebar"],
+            width=18,
+            textvariable=self.peer_search_var,
+        )
         search.pack(side=self.tk.LEFT, fill=self.tk.X, expand=True, padx=(5, 0))
         self.peer_search_var.trace_add("write", self._on_peer_search)
 
@@ -283,20 +761,35 @@ class TkinterDemo:
             else "Discovery disabled"
         )
         ttk.Label(
-            frame, textvariable=self.discovery_status_var, wraplength=320
+            frame,
+            textvariable=self.discovery_status_var,
+            wraplength=320,
+            style="Muted.TLabel",
         ).pack(anchor="w", pady=(4, 2))
-        ttk.Button(
-            frame, text="Discover now", command=self.discover_manually
-        ).pack(anchor="w", pady=(0, 5))
+        self._pill_button(
+            frame,
+            "Discover now",
+            self.discover_manually,
+            variant="primary",
+            canvas_bg=PALETTE["sidebar"],
+            width=124,
+        ).pack(anchor="w", pady=(0, 7))
 
-        peer_list = ttk.Frame(frame)
+        peer_list = ttk.Frame(frame, style="Sidebar.TFrame")
         peer_list.pack(fill=self.tk.BOTH, expand=True)
-        self.peer_rows_canvas = self.tk.Canvas(peer_list, highlightthickness=0)
+        self.peer_rows_canvas = self.tk.Canvas(
+            peer_list,
+            background=PALETTE["sidebar"],
+            highlightthickness=0,
+            borderwidth=0,
+        )
         peer_scrollbar = ttk.Scrollbar(
             peer_list, orient=self.tk.VERTICAL, command=self.peer_rows_canvas.yview
         )
         self.peer_rows_canvas.configure(yscrollcommand=peer_scrollbar.set)
-        self.peer_rows_frame = ttk.Frame(self.peer_rows_canvas)
+        self.peer_rows_frame = ttk.Frame(
+            self.peer_rows_canvas, style="Sidebar.TFrame"
+        )
         self.peer_rows_window = self.peer_rows_canvas.create_window(
             (0, 0), window=self.peer_rows_frame, anchor="nw"
         )
@@ -315,30 +808,62 @@ class TkinterDemo:
         self.peer_rows_canvas.pack(side=self.tk.LEFT, fill=self.tk.BOTH, expand=True)
         peer_scrollbar.pack(side=self.tk.RIGHT, fill=self.tk.Y)
 
-        ttk.Label(frame, text="Full peer ID").pack(anchor="w", pady=(5, 1))
-        self.selected_peer_id_entry = ttk.Entry(frame, state="readonly")
+        ttk.Label(
+            frame, text="FULL PEER ID", style="Muted.TLabel"
+        ).pack(anchor="w", pady=(7, 2))
+        self.selected_peer_id_entry = PillEntry(
+            self.tk,
+            frame,
+            canvas_bg=PALETTE["sidebar"],
+            width=32,
+            state="readonly",
+        )
         self.selected_peer_id_entry.pack(fill=self.tk.X)
         self.selected_peer_addr_var = self.tk.StringVar(value="")
         ttk.Label(
-            frame, textvariable=self.selected_peer_addr_var, wraplength=320
+            frame,
+            textvariable=self.selected_peer_addr_var,
+            wraplength=320,
+            style="Muted.TLabel",
         ).pack(anchor="w", pady=(2, 4))
         ttk.Separator(frame, orient=self.tk.HORIZONTAL).pack(fill=self.tk.X, pady=4)
-        ttk.Label(frame, text="Connect by multiaddr").pack(anchor="w", pady=(2, 2))
-        connect_row = ttk.Frame(frame)
+        ttk.Label(
+            frame, text="CONNECT BY MULTIADDR", style="Muted.TLabel"
+        ).pack(anchor="w", pady=(4, 3))
+        connect_row = ttk.Frame(frame, style="Sidebar.TFrame")
         connect_row.pack(fill=self.tk.X)
-        self.multiaddr_entry = ttk.Entry(connect_row)
+        self.multiaddr_entry = PillEntry(
+            self.tk, connect_row, canvas_bg=PALETTE["sidebar"], width=24
+        )
         self.multiaddr_entry.pack(side=self.tk.LEFT, fill=self.tk.X, expand=True)
-        ttk.Button(
-            connect_row, text="Connect", command=self.connect_multiaddr
+        self._pill_button(
+            connect_row,
+            "Connect",
+            self.connect_multiaddr,
+            canvas_bg=PALETTE["sidebar"],
+            width=82,
         ).pack(side=self.tk.RIGHT, padx=(5, 0))
 
     def _make_listbox(self, parent: Any) -> tuple[Any, Any]:
         tk, ttk = self.tk, self.ttk
-        frame = ttk.Frame(parent)
-        listbox = tk.Listbox(frame, exportselection=False)
+        frame = ttk.Frame(parent, style="Sidebar.TFrame")
+        listbox = tk.Listbox(
+            frame,
+            exportselection=False,
+            background=PALETTE["panel"],
+            foreground=PALETTE["text"],
+            selectbackground=PALETTE["accent_hover"],
+            selectforeground=PALETTE["text"],
+            highlightbackground=PALETTE["border"],
+            highlightcolor=PALETTE["accent"],
+            highlightthickness=1,
+            borderwidth=0,
+            activestyle="none",
+            font=(FONT, 10),
+        )
         scrollbar = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=listbox.yview)
         listbox.configure(yscrollcommand=scrollbar.set)
-        listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=4, pady=4)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         return frame, listbox
 
@@ -347,6 +872,8 @@ class TkinterDemo:
             view.pack_forget()
         self._tab_views[name].pack(fill=self.tk.BOTH, expand=True)
         self._active_tab = name
+        for tab_name, button in self._tab_buttons.items():
+            button.set_active(tab_name == name)
 
     # -- models / widget refresh -------------------------------------------
 
@@ -461,7 +988,11 @@ class TkinterDemo:
             if query and query not in searchable:
                 continue
             visible_ids.add(peer_id)
-            row = self.ttk.Frame(self.peer_rows_frame, padding=(2, 4))
+            row = self.ttk.Frame(
+                self.peer_rows_frame,
+                padding=(8, 8),
+                style="Peer.TFrame",
+            )
             label = self.ttk.Label(
                 row,
                 text=(
@@ -469,6 +1000,7 @@ class TkinterDemo:
                     f"{_short_peer_id(peer_id)} · {peer.source}"
                 ),
                 anchor=self.tk.W,
+                style="Peer.TLabel",
             )
             label.pack(side=self.tk.LEFT, fill=self.tk.X, expand=True)
             label.bind(
@@ -480,10 +1012,13 @@ class TkinterDemo:
                 if peer_id in self._dm_ids and not peer.connected and not peer.multiaddrs
                 else "Start DM"
             )
-            self.ttk.Button(
+            self._pill_button(
                 row,
                 text=button_text,
                 command=lambda selected=peer_id: self._start_dm(selected),
+                variant="primary",
+                canvas_bg=PALETTE["panel"],
+                width=94,
             ).pack(side=self.tk.RIGHT, padx=(4, 0))
             row.pack(fill=self.tk.X, anchor=self.tk.W)
         if self._selected_peer_id_value not in visible_ids:

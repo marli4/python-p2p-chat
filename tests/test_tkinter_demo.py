@@ -87,6 +87,38 @@ class _FakeTtk:
     Button = _FakeWidget
 
 
+class _FakeCanvas(_FakeWidget):
+    def __init__(self, parent=None, *, width=100, height=36, **kwargs):
+        super().__init__(parent, **kwargs)
+        self.width = width
+        self.height = height
+        self.bindings = {}
+
+    def create_polygon(self, *_args, **_kwargs):
+        pass
+
+    def create_text(self, *_args, **_kwargs):
+        pass
+
+    def delete(self, *_args):
+        pass
+
+    def configure(self, **_kwargs):
+        pass
+
+    def winfo_width(self):
+        return self.width
+
+    def winfo_height(self):
+        return self.height
+
+    def bind(self, sequence, callback, *_args, **_kwargs):
+        self.bindings[sequence] = callback
+
+    def invoke(self):
+        self.bindings["<Button-1>"](None)
+
+
 class _FakeText:
     def __init__(self):
         self.lines = []
@@ -210,7 +242,9 @@ def test_peer_search_matches_nickname_and_full_peer_id():
     app.peer_search_var = _FakeVar("carol")
     app.peer_rows_frame = _FakeWidget()
     app.ttk = _FakeTtk()
-    app.tk = SimpleNamespace(W="w", X="x", LEFT="left", RIGHT="right", END="end")
+    app.tk = SimpleNamespace(
+        W="w", X="x", LEFT="left", RIGHT="right", END="end", Canvas=_FakeCanvas
+    )
     app._selected_peer_id_value = None
     app.selected_peer_id_entry = _FakeEntry()
     app.selected_peer_addr_var = _FakeVar()
@@ -221,7 +255,7 @@ def test_peer_search_matches_nickname_and_full_peer_id():
     assert len(app.peer_rows_frame.children) == 1
     row = app.peer_rows_frame.children[0]
     assert any("carol" in child.text for child in row.children)
-    next(child for child in row.children if child.text == "Start DM").invoke()
+    next(child for child in row.children if isinstance(child, _FakeCanvas)).invoke()
     assert started == [second]
 
     app.peer_search_var.set(first[-8:])

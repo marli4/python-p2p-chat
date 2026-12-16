@@ -1,6 +1,6 @@
 # PROGRESS — safechat
 
-Last updated: 2026-12-16 (offline DM history and persistent nicknames)
+Last updated: 2026-12-16 (pill-shaped GUI controls)
 
 ## Status
 
@@ -30,6 +30,7 @@ Last updated: 2026-12-16 (offline DM history and persistent nicknames)
 | Follow-up: preserve Tkinter focus | **done** | Incoming DMs are cached in their own conversation without switching the selected tab or active chat |
 | Follow-up: offline DM history | **done** | Saved DM conversations are listed and can be opened locally while the peer is offline |
 | Follow-up: history nicknames | **done** | Encrypted history records and contact metadata preserve remote nicknames for offline transcripts |
+| Follow-up: Tkinter visual theme | **done** | Dark-gray/white palette with canvas-drawn pill buttons and pill-shaped input fields |
 
 ## Notes / decisions
 
@@ -312,3 +313,18 @@ Last updated: 2026-12-16 (offline DM history and persistent nicknames)
   opens a local conversation without dialing an offline peer, and displays its
   saved history. Encrypted history records and an encrypted contact-name cache
   retain remote nicknames for offline transcripts. Full suite: 118 passed.
+
+- 2026-12-16: Applied a modern dark visual theme to the Tkinter frontend using
+  the built-in ttk `clam` theme: coordinated colors, improved typography and
+  spacing, styled navigation/buttons/entries, and dark chat/list surfaces. No
+  dependency added. Full suite: 118 passed.
+
+- 2026-12-16: Fixed GUI startup on Windows by moving list spacing from
+  unsupported `Listbox` `padx`/`pady` options to the geometry manager. Verified
+  actual Tk widget construction in a short desktop smoke test; full suite:
+  118 passed.
+
+- 2026-12-16: Replaced square ttk buttons and entries with canvas-drawn
+  pill-shaped controls and changed the palette to grayscale dark gray/white.
+  Added hover/active states for buttons; kept the dark chat and peer surfaces
+  coordinated. Verified Tk widget construction and all 118 tests.

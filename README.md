@@ -54,7 +54,8 @@ triggered with **Discover now**. Topics have graphical Join/Leave controls,
 and the message field sends to the active DM or group. A multiaddr field allows
 manual connections. Saved DM conversations remain in the DMs and Peers tabs
 when the other peer is offline, so their local history can still be opened.
-The frontend accepts the same startup flags as the CLI.
+The interface uses a dark-gray/white palette with pill-shaped buttons and
+inputs. It accepts the same startup flags as the CLI.
 
 ### Commands
 
