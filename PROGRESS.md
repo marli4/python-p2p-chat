@@ -1,6 +1,6 @@
 # PROGRESS — safechat
 
-Last updated: 2026-12-16 (pill-shaped GUI controls)
+Last updated: 2026-12-16 (self-discovery filtered)
 
 ## Status
 
@@ -17,9 +17,9 @@ Last updated: 2026-12-16 (pill-shaped GUI controls)
 | T9 Discovery | **done** | `discovery.py`: mDNS (LAN) + Kademlia DHT provider records (WAN), bootstrap dialing, offline degradation via `DiscoveryStatusEvent`; engine `discover()` + `PeerDiscoveredEvent`, `Config.enable_discovery`; 4 discovery tests + engine test; suite 68 passed |
 | T10 Encrypted history | **done** | `chat/history.py`: AES-GCM append-only encrypted logs per conversation; HKDF key from identity E2EE; `history(n)` tolerant of corrupt files; 13 unit + 2 engine integration tests; suite 82 passed. Started T11 (CLI) |
 | T11 CLI TUI | **done** | rich-powered CLI TUI; `python -m safechat` presents `safechat> ` prompt; all commands functional; mDNS discovery works; 82/82 tests passing |
-| T12 Tkinter demo frontend | **done** | Left-side DMs/Topics/Peers navigation, nickname/full local ID fields, searchable peers, automatic/manual discovery, per-conversation views, and offline saved DM history |
+| T12 Tkinter demo frontend | **done** | Left-side DMs/Topics/Peers/Identity navigation, searchable peers, automatic/manual discovery, per-conversation/offline history, and runtime identity switching |
 | T13 README & scenario | **done** | README + manual test scenario copy-paste verified on fresh clone |
-| T14 Full verification | **done** | 118/118 tests passing after T12 and follow-up fixes; CLI/Tkinter frontends; mDNS discovery; 1:1 DM + group walkthroughs; README.md and PROJECT_STRUCTURE.md |
+| T14 Full verification | **done** | 122/122 tests passing after T12 and follow-up fixes; CLI/Tkinter frontends; mDNS discovery; 1:1 DM + group walkthroughs; README.md and PROJECT_STRUCTURE.md |
 | Follow-up: persistent identity profiles | **done** | `--new` creates a reusable profile; `--identity NAME` selects it; `--list-identities` lists profile files |
 | Follow-up: nickname propagation | **done** | `/safechat/nick/1.0.0` announces and refreshes nicknames without opening a DM |
 | Follow-up: live CLI event display | **done** | prompt_toolkit input continues polling and rendering engine events while waiting for input |
@@ -31,6 +31,8 @@ Last updated: 2026-12-16 (pill-shaped GUI controls)
 | Follow-up: offline DM history | **done** | Saved DM conversations are listed and can be opened locally while the peer is offline |
 | Follow-up: history nicknames | **done** | Encrypted history records and contact metadata preserve remote nicknames for offline transcripts |
 | Follow-up: Tkinter visual theme | **done** | Dark-gray/white palette with canvas-drawn pill buttons and pill-shaped input fields |
+| Follow-up: runtime identity switching | **done** | GUI Identity tab and CLI `/identity` command switch profiles without restarting the application |
+| Follow-up: self-discovery filtering | **done** | Own provider records are removed from discovery and local IDs are excluded from peer listings |
 
 ## Notes / decisions
 
@@ -328,3 +330,14 @@ Last updated: 2026-12-16 (pill-shaped GUI controls)
   pill-shaped controls and changed the palette to grayscale dark gray/white.
   Added hover/active states for buttons; kept the dark chat and peer surfaces
   coordinated. Verified Tk widget construction and all 118 tests.
+
+- 2026-12-16: Added runtime identity switching. The GUI has a dedicated
+  Identity tab with a profile picker; CLI `/identity` lists profiles and
+  `/identity NAME` switches in-process. Switching stops the old host, starts
+  the selected profile, refreshes the UI/subscription, and resets active chats;
+  startup selection via `--identity` remains supported. Full suite: 121 passed.
+
+- 2026-12-16: Filtered the local peer ID from automatic/manual discovery and
+  connected-peer lists. This prevents a node's own DHT provider announcement
+  from appearing in `/discover`, `/peers`, or `/nicklist`. Added a discovery
+  regression test. Full suite: 122 passed.

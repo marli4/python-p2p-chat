@@ -308,8 +308,10 @@ class DiscoveryService:
     # -- queries -------------------------------------------------------------
 
     def known_peers(self) -> list[DiscoveredPeer]:
-        """Everything discovery has seen so far (sorted by peer id)."""
+        """Everything discovery has seen except this node itself."""
+        self_id = self._host.get_id().to_string()
         with self._peers_lock:
+            self._peers.pop(self_id, None)
             return sorted(self._peers.values(), key=lambda p: p.peer_id)
 
     async def discover(self, timeout: float = 10.0) -> list[DiscoveredPeer]:
@@ -350,6 +352,8 @@ class DiscoveryService:
 
     def _remember(self, info: PeerInfo, source: str) -> None:
         pid = info.peer_id.to_string()
+        if pid == self._host.get_id().to_string():
+            return
         addrs = dialable_addrs(pid, list(info.addrs))
         with self._peers_lock:
             known = self._peers.get(pid)

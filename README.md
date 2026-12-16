@@ -47,7 +47,8 @@ python -m safechat.ui.tkinter_demo
 ```
 
 The header shows your nickname and full peer ID. The left-side DMs, Topics, and
-Peers tabs list your conversations; the right pane displays the active chat.
+Peers tabs list your conversations; the Identity tab lets you switch among
+saved profiles without restarting. The right pane displays the active chat.
 Search known peers by nickname or full peer ID, then use a peer's **Start DM**
 button to open a direct chat. Discovery starts automatically and can also be
 triggered with **Discover now**. Topics have graphical Join/Leave controls,
@@ -72,6 +73,7 @@ inputs. It accepts the same startup flags as the CLI.
 | `/topics` | List joined group topics |
 | `/discover` | Trigger DHT/mDNS provider lookup |
 | `/nick <name>` | Set your nickname |
+| `/identity [name]` | List saved identities or switch identity without restarting |
 | `/history [n]` | Show last n messages of current conversation |
 | `/nicklist` | Show known peers with nicknames |
 

@@ -2,9 +2,10 @@
 
 import queue
 from concurrent.futures import Future
+from dataclasses import replace
 from types import SimpleNamespace
 
-from safechat.config import Config
+from safechat.config import ENV_HOME, Config, parse_cli_args
 from safechat.discovery import DiscoveredPeer
 from safechat.engine import (
     ChatEngine,
@@ -52,6 +53,25 @@ class _FakeVar:
 
     def set(self, value):
         self.value = value
+
+
+class _FakeListbox:
+    def __init__(self):
+        self.items = []
+        self.selection = ()
+
+    def delete(self, *_args):
+        self.items.clear()
+        self.selection = ()
+
+    def insert(self, _where, item):
+        self.items.append(item)
+
+    def selection_set(self, index):
+        self.selection = (index,)
+
+    def curselection(self):
+        return self.selection
 
 
 class _FakeWidget:
@@ -137,7 +157,7 @@ class _FakeText:
 
 
 def test_gui_has_left_navigation_for_all_sections():
-    assert NAV_TABS == ("DMs", "Topics", "Peers")
+    assert NAV_TABS == ("DMs", "Topics", "Peers", "Identity")
 
 
 def test_gui_formats_events_and_silently_ignores_undecryptable_messages():
@@ -367,7 +387,7 @@ def test_start_dm_connects_discovered_peer_then_opens_chat():
     app._append = output.append
 
     app._start_dm(peer_id)
-    action, nickname, on_success, error = app._background_results.get(timeout=3)
+    _generation, action, nickname, on_success, error = app._background_results.get(timeout=3)
 
     assert action == "Open DM"
     assert error is None
@@ -419,16 +439,23 @@ def test_offline_saved_dm_opens_and_displays_history():
     app._refresh_dm_list = lambda: None
     app._refresh_topic_list = lambda: None
     app._show_tab = lambda _tab: None
-    app._append = lambda _text: None
+    output = []
+    app._append = output.append
     app._refresh_active_chat = lambda: None
 
     app._start_dm(peer_id)
-    action, result, on_success, error = app._background_results.get(timeout=3)
+    _generation, action, result, on_success, error = app._background_results.get(timeout=3)
     assert action == "Open DM"
     assert error is None
     on_success(result)
 
-    history_action, entries, render, history_error = app._background_results.get(timeout=3)
+    (
+        _generation,
+        history_action,
+        entries,
+        render,
+        history_error,
+    ) = app._background_results.get(timeout=3)
     assert history_action == "Read history"
     assert history_error is None
     assert app.engine.open_calls == 0
@@ -478,7 +505,7 @@ def test_topic_history_uses_active_topic_and_renders_entries():
 
     app._set_active_topic("room")
     app.show_history()
-    action, entries, on_success, error = app._background_results.get(timeout=3)
+    _generation, action, entries, on_success, error = app._background_results.get(timeout=3)
 
     assert action == "Read history"
     assert error is None
@@ -522,7 +549,7 @@ def test_automatic_discovery_populates_searchable_peer_model():
     app._refresh_peer_tree = lambda: None
 
     app._automatic_discover()
-    action, peers, on_success, error = app._background_results.get(timeout=3)
+    _generation, action, peers, on_success, error = app._background_results.get(timeout=3)
 
     assert action == "Automatic discovery"
     assert error is None
@@ -530,6 +557,66 @@ def test_automatic_discovery_populates_searchable_peer_model():
     assert app._known_peers["peer-auto"].source == "mdns"
     assert app._known_peers["peer-auto"].multiaddrs == found.multiaddrs
     assert app.root.after_calls[0][0] > 0
+
+
+def test_gui_identity_tab_lists_profiles_and_switches_engine(tmp_path, monkeypatch):
+    profile_root = tmp_path / "identity-root"
+    monkeypatch.setenv(ENV_HOME, str(profile_root))
+    default_config = replace(parse_cli_args([]), enable_discovery=False)
+    new_config = replace(parse_cli_args(["--new"]), enable_discovery=False)
+    old_engine = ChatEngine(default_config).start()
+    app = object.__new__(TkinterDemo)
+    app.engine = old_engine
+    app.subscription = old_engine.subscribe()
+    app._switching_identity = False
+    app._generation = 0
+    app._background_results = queue.Queue()
+    app.current_identity_var = _FakeVar()
+    app.identity_listbox = _FakeListbox()
+    app.nickname_entry = _FakeEntry()
+    app.identity_id_entry = _FakeEntry()
+    app.tk = SimpleNamespace(END="end")
+    app._known_peers = {}
+    app._dm_ids = []
+    app._topics = []
+    app._chat_logs = {}
+    app._active_peer = None
+    app._active_topic = None
+    app._selected_peer_id_value = None
+    app._discovery_inflight = False
+    app.discovery_status_var = _FakeVar()
+    output = []
+    app._append = output.append
+    app._refresh_peer_tree = lambda: None
+    app._refresh_dm_list = lambda: None
+    app._refresh_topic_list = lambda: None
+    app._refresh_active_chat = lambda: None
+
+    try:
+        app._refresh_identity_list()
+        assert app._identity_profile_ids == ["default", new_config.identity_name]
+        assert app.identity_listbox.curselection() == (0,)
+
+        app._switch_identity(new_config.identity_name)
+        _generation, action, result, on_success, error = (
+            app._background_results.get(timeout=10)
+        )
+        assert action == "Switch identity"
+        assert error is None
+
+        # Don't start a second worker just to reload peer lists in this test.
+        app._run_background = lambda *_args, **_kwargs: None
+        on_success(result)
+
+        assert app.engine is not old_engine
+        assert app.engine.config.identity_name == new_config.identity_name
+        assert app.identity_id_entry.value == app.engine.peer_id
+        assert app.current_identity_var.value == f"Active: {new_config.identity_name}"
+        assert any("Switched to identity" in line for line in output)
+    finally:
+        app.subscription.close()
+        if app.engine and app.engine.is_running:
+            app.engine.stop()
 
 
 def test_group_message_entry_sends_to_active_topic():

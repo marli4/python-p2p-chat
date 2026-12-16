@@ -718,7 +718,8 @@ class ChatEngine:
                 "discovery is disabled (start the engine with "
                 "Config(enable_discovery=True))"
             )
-        return await self._discovery.discover(timeout)
+        peers = await self._discovery.discover(timeout)
+        return [peer for peer in peers if peer.peer_id != self._peer_id]
 
     async def _cmd_history(
         self, conversation: str, kind: str, limit: int
@@ -739,9 +740,16 @@ class ChatEngine:
     async def _cmd_list_peers(self) -> list[PeerInfo]:
         host = self._require_host()
         dm = self._require_dm()
-        connected = {peer.to_string() for peer in host.get_connected_peers()}
+        local_peer_id = self._peer_id
+        connected = {
+            peer.to_string()
+            for peer in host.get_connected_peers()
+            if peer.to_string() != local_peer_id
+        }
         channels = {
-            pid.to_string(): channel for pid, channel in dm.channels.items()
+            pid.to_string(): channel
+            for pid, channel in dm.channels.items()
+            if pid.to_string() != local_peer_id
         }
         # Peer ids of the configured DHT bootstrap nodes: the DHT dials them
         # automatically, so they show up as "connected" but are infrastructure,

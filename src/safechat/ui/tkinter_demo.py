@@ -13,7 +13,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from safechat.config import parse_cli_args
+from safechat.config import (
+    list_identity_profiles,
+    parse_cli_args,
+    select_identity_config,
+)
 from safechat.discovery import DiscoveredPeer
 from safechat.engine import (
     ChatEngine,
@@ -31,7 +35,7 @@ from safechat.engine import (
 
 log = logging.getLogger(__name__)
 
-NAV_TABS = ("DMs", "Topics", "Peers")
+NAV_TABS = ("DMs", "Topics", "Peers", "Identity")
 MIN_PEER_PREFIX_LEN = 10
 AUTO_DISCOVERY_INTERVAL_MS = 60_000
 PALETTE = {
@@ -312,6 +316,8 @@ class TkinterDemo:
         self.engine = engine
         self.subscription: Subscription = engine.subscribe()
         self._closed = False
+        self._switching_identity = False
+        self._generation = 0
         self._nickname = engine.nickname or ""
         self._known_peers: dict[str, KnownPeer] = {}
         self._dm_ids: list[str] = []
@@ -327,7 +333,7 @@ class TkinterDemo:
             if "/p2p/" in addr
         }
         self._background_results: queue.Queue[
-            tuple[str, Any, Callable[[Any], None] | None, Exception | None]
+            tuple[int, str, Any, Callable[[Any], None] | None, Exception | None]
         ] = queue.Queue()
 
         self._configure_theme()
@@ -579,6 +585,7 @@ class TkinterDemo:
         self._build_dms_tab(self._tab_views["DMs"])
         self._build_topics_tab(self._tab_views["Topics"])
         self._build_peers_tab(self._tab_views["Peers"])
+        self._build_identity_tab(self._tab_views["Identity"])
 
         tab_bar = ttk.Frame(
             sidebar, padding=(6, 8, 6, 8), style="Sidebar.TFrame"
@@ -843,6 +850,141 @@ class TkinterDemo:
             canvas_bg=PALETTE["sidebar"],
             width=82,
         ).pack(side=self.tk.RIGHT, padx=(5, 0))
+
+    def _build_identity_tab(self, frame: Any) -> None:
+        self.ttk.Label(
+            frame, text="IDENTITY PROFILES", style="Sidebar.TLabel"
+        ).pack(anchor="w", pady=(5, 8))
+        self.current_identity_var = self.tk.StringVar(
+            value=f"Active: {self.engine.config.identity_name or 'default'}"
+        )
+        self.ttk.Label(
+            frame, textvariable=self.current_identity_var, style="Muted.TLabel"
+        ).pack(anchor="w", pady=(0, 6))
+        list_frame, self.identity_listbox = self._make_listbox(frame)
+        list_frame.pack(fill=self.tk.BOTH, expand=True)
+        self.identity_listbox.bind(
+            "<Double-Button-1>", lambda _event: self.switch_identity_selected()
+        )
+        self._refresh_identity_list()
+        self._pill_button(
+            frame,
+            "Switch identity",
+            self.switch_identity_selected,
+            variant="primary",
+            canvas_bg=PALETTE["sidebar"],
+            width=140,
+        ).pack(fill=self.tk.X, pady=(7, 0))
+
+    def _refresh_identity_list(self) -> None:
+        if not hasattr(self, "identity_listbox"):
+            return
+        current = self.engine.config.identity_name or "default"
+        self._identity_profile_ids = list_identity_profiles(self.engine.config)
+        self.identity_listbox.delete(0, self.tk.END)
+        for index, profile in enumerate(self._identity_profile_ids):
+            label = f"{profile}  ·  active" if profile == current else profile
+            self.identity_listbox.insert(self.tk.END, label)
+            if profile == current:
+                self.identity_listbox.selection_set(index)
+        self.current_identity_var.set(f"Active: {current}")
+
+    def switch_identity_selected(self) -> None:
+        selection = self.identity_listbox.curselection()
+        if not selection:
+            self._append("Select an identity profile first.")
+            return
+        index = selection[0]
+        if index >= len(self._identity_profile_ids):
+            return
+        self._switch_identity(self._identity_profile_ids[index])
+
+    def _switch_identity(self, name: str) -> None:
+        if self._switching_identity:
+            return
+        old_engine = self.engine
+        old_config = old_engine.config
+        current_name = old_config.identity_name or "default"
+        if name == current_name:
+            self._append(f"Identity {name!r} is already active.")
+            return
+        try:
+            new_config = select_identity_config(old_config, name)
+        except ValueError as exc:
+            self._append(f"Identity switch failed: {exc}")
+            return
+
+        self._switching_identity = True
+        self.current_identity_var.set(f"Switching to {name}…")
+
+        def operation() -> tuple[ChatEngine | None, str, bool]:
+            try:
+                old_engine.stop(wait=True, timeout=60)
+            except Exception as exc:
+                return old_engine, f"Could not stop the current identity: {exc}", False
+            try:
+                replacement = ChatEngine(new_config).start(timeout=30)
+            except Exception as exc:
+                try:
+                    replacement = ChatEngine(old_config).start(timeout=30)
+                except Exception as restore_exc:
+                    return (
+                        None,
+                        f"Switch failed ({exc}); restoring the previous identity "
+                        f"also failed ({restore_exc}).",
+                        False,
+                    )
+                return replacement, f"Switch failed ({exc}); restored {current_name!r}.", False
+            return replacement, f"Switched to identity {name!r}.", True
+
+        def switched(result: tuple[ChatEngine | None, str, bool]) -> None:
+            replacement, message, success = result
+            self._switching_identity = False
+            if replacement is None:
+                self.current_identity_var.set(
+                    f"Identity unavailable: {current_name}"
+                )
+                self._append(message + " Restart safechat.")
+                return
+            if replacement is not old_engine:
+                old_subscription = self.subscription
+                old_subscription.close()
+                self._generation += 1
+                self.engine = replacement
+                self.subscription = replacement.subscribe()
+                self._nickname = replacement.nickname or ""
+                self.nickname_entry.delete(0, self.tk.END)
+                self.nickname_entry.insert(0, self._nickname)
+                self._set_entry(self.identity_id_entry, replacement.peer_id or "")
+                self._known_peers.clear()
+                self._dm_ids.clear()
+                self._topics.clear()
+                self._chat_logs.clear()
+                self._active_peer = None
+                self._active_topic = None
+                self._selected_peer_id_value = None
+                self._discovery_inflight = False
+                self.discovery_status_var.set(
+                    "Automatic discovery starting…"
+                    if replacement.config.enable_discovery else "Discovery disabled"
+                )
+                self._refresh_identity_list()
+                self._refresh_peer_tree()
+                self._refresh_dm_list()
+                self._refresh_topic_list()
+                self._refresh_active_chat()
+                self._run_background(
+                    "Load chats",
+                    self._load_initial_state,
+                    self._accept_initial_state,
+                )
+                if replacement.config.enable_discovery:
+                    self._begin_discovery("Automatic discovery")
+            else:
+                self.current_identity_var.set(f"Active: {current_name}")
+            self._append(message)
+
+        self._run_background("Switch identity", operation, switched)
 
     def _make_listbox(self, parent: Any) -> tuple[Any, Any]:
         tk, ttk = self.tk, self.ttk
@@ -1504,9 +1646,13 @@ class TkinterDemo:
 
         while True:
             try:
-                action, result, on_success, error = self._background_results.get_nowait()
+                generation, action, result, on_success, error = (
+                    self._background_results.get_nowait()
+                )
             except queue.Empty:
                 break
+            if generation != self._generation:
+                continue
             if error is not None:
                 if action in ("Automatic discovery", "Manual discovery"):
                     self._discovery_inflight = False
@@ -1529,14 +1675,18 @@ class TkinterDemo:
         operation: Callable[[], Any],
         on_success: Callable[[Any], None] | None = None,
     ) -> None:
+        generation = getattr(self, "_generation", 0)
+
         def run() -> None:
             try:
                 result = operation()
             except Exception as exc:
                 log.debug("Tkinter %s failed", action, exc_info=True)
-                self._background_results.put((action, None, None, exc))
+                self._background_results.put((generation, action, None, None, exc))
             else:
-                self._background_results.put((action, result, on_success, None))
+                self._background_results.put(
+                    (generation, action, result, on_success, None)
+                )
 
         threading.Thread(target=run, name=f"safechat-tk-{action}", daemon=True).start()
 

@@ -2,10 +2,12 @@
 
 import asyncio
 from concurrent.futures import Future
+from dataclasses import replace
 from types import SimpleNamespace
 import io
 
-from safechat.engine import MessageEvent, PeerInfo
+from safechat.config import parse_cli_args
+from safechat.engine import ChatEngine, MessageEvent, PeerInfo
 from safechat.ui.cli import SAFECHATUI
 
 
@@ -52,6 +54,37 @@ def test_history_requires_an_active_conversation():
 
     assert engine.calls == []
     assert "No active conversation" in ui.state.output_history[-1]
+
+
+def test_cli_switches_identity_without_restarting_ui(tmp_path):
+    profile_root = tmp_path / "profiles-root"
+    default_config = replace(
+        parse_cli_args(["--data-dir", str(profile_root)]),
+        enable_discovery=False,
+    )
+    new_config = replace(
+        parse_cli_args(["--data-dir", str(profile_root), "--new"]),
+        enable_discovery=False,
+    )
+    old_engine = ChatEngine(default_config).start()
+    ui = SAFECHATUI()
+    ui.state.engine = old_engine
+    ui.state.subscription = old_engine.subscribe()
+    ui._output = ui.state.output_history.append
+    try:
+        ui._cmd_identity(new_config.identity_name)
+
+        assert ui.state.engine is not old_engine
+        assert ui.state.engine.config.identity_name == new_config.identity_name
+        assert not old_engine.is_running
+        assert ui.state.subscription is not None
+        assert not ui.state.subscription.closed
+        assert any("Switched to identity" in line for line in ui.state.output_history)
+    finally:
+        if ui.state.subscription:
+            ui.state.subscription.close()
+        if ui.state.engine and ui.state.engine.is_running:
+            ui.state.engine.stop()
 
 
 def test_join_requires_password_and_explains_it_must_match():

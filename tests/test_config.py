@@ -8,6 +8,8 @@ from safechat.config import (
     load_config,
     load_nickname,
     parse_cli_args,
+    list_identity_profiles,
+    select_identity_config,
     save_nickname,
 )
 from safechat.identity import load_or_create_identity
@@ -94,3 +96,18 @@ def test_unknown_identity_fails_without_creating_data(tmp_path: Path, monkeypatc
     else:
         raise AssertionError("unknown identity should fail")
     assert not (root / "profiles" / "missing").exists()
+
+
+def test_profiles_can_be_listed_and_resolved_from_active_config(tmp_path, monkeypatch):
+    root = tmp_path / "profile-root"
+    monkeypatch.setenv(ENV_HOME, str(root))
+    created = parse_cli_args(["--new"])
+
+    names = list_identity_profiles(created)
+    assert "default" in names
+    assert created.identity_name in names
+
+    selected = select_identity_config(created, "default")
+    assert selected.identity_name == "default"
+    assert selected.identity_root == root
+    assert selected.data_dir == root

@@ -23,6 +23,7 @@ from rich.text import Text
 from prompt_toolkit import PromptSession
 from prompt_toolkit.patch_stdout import patch_stdout
 
+from safechat.config import list_identity_profiles, select_identity_config
 from safechat.discovery import DiscoveredPeer
 from safechat.engine import (
     ChatEngine,
@@ -88,6 +89,7 @@ HELP_TEXT = (
     "  /history [n]  Show last n messages of current conversation\n"
     "  /nicklist     Show known peers with nicknames\n"
     "  /addr         Show this node's own multiaddrs (for /connect)\n"
+    "  /identity [name]  List or switch identity without restarting\n"
     "\n"
     "Chatting: after /dm or /join, type plain text (no slash) to send it\n"
     "to that conversation. Peer ID prefixes must be 10+ characters and unique."
@@ -206,6 +208,8 @@ class SAFECHATUI:
             self._cmd_discover()
         elif cmd == "/nick" and args:
             self._cmd_nick(args[0])
+        elif cmd == "/identity":
+            self._cmd_identity(args[0] if args else None)
         elif cmd == "/history" and args:
             self._cmd_history(int(args[0]))
         elif cmd == "/history":
@@ -383,7 +387,12 @@ class SAFECHATUI:
             peers = future.result(timeout=30)
             # Remember them + filter out DHT bootstrap infrastructure so the
             # interesting peers (the ones you can actually chat with) stand out.
-            chat_peers = [p for p in peers if p.peer_id not in self.state.bootstrap_ids]
+            local_peer_id = self.state.engine.peer_id
+            chat_peers = [
+                peer for peer in peers
+                if peer.peer_id not in self.state.bootstrap_ids
+                and peer.peer_id != local_peer_id
+            ]
             for p in chat_peers:
                 if p.multiaddrs:
                     self.state.known_addrs[p.peer_id] = str(p.multiaddrs[0])
@@ -427,6 +436,91 @@ class SAFECHATUI:
             self._output(f"Nickname set to {name}")
         except Exception as exc:
             self._output(f"Nickname set failed: {exc}")
+
+    def _cmd_identity(self, name: str | None) -> None:
+        engine = self.state.engine
+        if engine is None:
+            self._output("Engine not running.")
+            return
+        current_name = engine.config.identity_name or "default"
+        if name is None:
+            lines = [
+                f"  {'*' if profile == current_name else ' '} {profile}"
+                for profile in list_identity_profiles(engine.config)
+            ]
+            self._output("Identities (* = active):\n" + "\n".join(lines))
+            return
+
+        try:
+            config = select_identity_config(engine.config, name)
+        except ValueError as exc:
+            self._output(f"Identity switch failed: {exc}")
+            return
+        if config.identity_name == current_name:
+            self._output(f"Identity {current_name!r} is already active.")
+            return
+
+        old_config = engine.config
+        self._output(f"Switching identity to {name!r}…")
+        try:
+            engine.stop(wait=True, timeout=60)
+        except Exception as exc:
+            self._output(f"Could not stop the current identity: {exc}")
+            return
+
+        try:
+            replacement = ChatEngine(config).start(timeout=30)
+        except Exception as exc:
+            try:
+                replacement = ChatEngine(old_config).start(timeout=30)
+            except Exception as restore_exc:
+                old_subscription = self.state.subscription
+                if old_subscription is not None:
+                    old_subscription.close()
+                self.state.subscription = None
+                self.state.engine = None
+                self._output(
+                    f"Identity switch failed ({exc}); restoring the previous "
+                    f"identity also failed ({restore_exc}). Restart safechat."
+                )
+                return
+            self._activate_engine(replacement)
+            self._output(f"Switch failed ({exc}); restored {current_name!r}.")
+            return
+
+        self._activate_engine(replacement)
+        self._output(
+            f"Switched to identity {name!r} "
+            f"(peer ID {replacement.peer_id}). Existing network chats were closed."
+        )
+
+    def _activate_engine(self, engine: ChatEngine) -> None:
+        old_subscription = self.state.subscription
+        if old_subscription is not None:
+            old_subscription.close()
+        self.state.engine = engine
+        self.state.subscription = engine.subscribe()
+        self.state.nickname = engine.nickname
+        self.state.current_peer = None
+        self.state.current_topic = None
+        self.state.mode = Mode.IDLE
+        self.state.peers.clear()
+        self.state.discover_peers.clear()
+        self.state.known_addrs.clear()
+        self.state.bootstrap_ids = {
+            pid
+            for addr in engine.config.bootstrap_nodes
+            if (pid := _extract_p2p_id(addr)) is not None
+        }
+        try:
+            peers = engine.list_peers().result(timeout=10)
+            self.state.peers = {
+                peer.peer_id: peer.nickname or ""
+                for peer in peers
+                if not peer.is_bootstrap
+            }
+        except Exception:
+            log.debug("could not load peer list after identity switch", exc_info=True)
 
     def _cmd_history(self, n: int) -> None:
         if not self.state.engine:
@@ -535,7 +629,13 @@ class SAFECHATUI:
                 # buffer when stdin/stdout are redirected (piped tests, logs).
                 self._run_redirected_input_loop(subscription)
         finally:
-            subscription.close()
+            active_subscription = self.state.subscription
+            if active_subscription is not None:
+                active_subscription.close()
+            active_engine = self.state.engine
+            if active_engine is not None and active_engine is not engine:
+                active_engine.stop(wait=False)
+            self.state.subscription = None
             self.state.engine = None
 
     def _status_line(self) -> str:
@@ -557,6 +657,7 @@ class SAFECHATUI:
             style="blue",
         ))
         while True:
+            subscription = self.state.subscription or subscription
             self._drain_events(subscription)
             console.print(f"[bold green]{self._status_line()}[/bold green]")
             try:
@@ -587,6 +688,7 @@ class SAFECHATUI:
                     style="blue",
                 ))
                 while True:
+                    subscription = self.state.subscription or subscription
                     console.print(f"[bold green]{self._status_line()}[/bold green]")
 
                     try:

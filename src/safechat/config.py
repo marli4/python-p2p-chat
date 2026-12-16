@@ -16,7 +16,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -54,6 +54,8 @@ class Config:
     enable_discovery: bool = False
     #: Selected persistent identity profile name, when launched by the CLI.
     identity_name: str | None = None
+    #: Root containing the identities/ and profiles/ directories.
+    identity_root: Path | None = None
 
     @property
     def identity_dir(self) -> Path:
@@ -128,6 +130,50 @@ def _identity_catalog(data_root: Path) -> Path:
 def _identity_data_dir(data_root: Path, name: str) -> Path:
     # Preserve the original default profile layout for existing installations.
     return data_root if name == "default" else data_root / "profiles" / name
+
+
+def _profile_root(config: Config) -> Path:
+    if config.identity_root is not None:
+        return config.identity_root
+    if (
+        config.identity_name not in (None, "default")
+        and config.data_dir.parent.name == "profiles"
+    ):
+        return config.data_dir.parent.parent
+    return config.data_dir
+
+
+def list_identity_profiles(config: Config) -> list[str]:
+    """List valid persistent identity profile names for a resolved config."""
+    data_root = _profile_root(config)
+    names = {"default"}
+    catalog = _identity_catalog(data_root)
+    try:
+        profiles = list(catalog.glob("*.json"))
+    except OSError:
+        profiles = []
+    for path in profiles:
+        name = path.stem
+        try:
+            _validate_profile(data_root, name)
+        except ValueError:
+            continue
+        names.add(name)
+    return sorted(names)
+
+
+def select_identity_config(config: Config, name: str) -> Config:
+    """Return a config selecting an existing named identity profile."""
+    data_root = _profile_root(config)
+    if name == "default" and not (_identity_catalog(data_root) / "default.json").exists():
+        _register_identity(data_root, "default")
+    _validate_profile(data_root, name)
+    return replace(
+        config,
+        data_dir=_identity_data_dir(data_root, name),
+        identity_name=name,
+        identity_root=data_root,
+    )
 
 
 def _register_identity(data_root: Path, name: str) -> None:
@@ -256,6 +302,7 @@ def parse_cli_args(argv: list[str] | None = None) -> Config:
         port=port,
         enable_discovery=True,
         identity_name=identity_name,
+        identity_root=data_root,
     )
 
 

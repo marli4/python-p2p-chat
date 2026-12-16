@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 import trio
+from libp2p.peer.peerinfo import info_from_p2p_addr
 from multiaddr import Multiaddr
 
 from safechat.config import Config
@@ -93,6 +94,27 @@ async def test_unreachable_bootstrap_degrades_gracefully(tmp_path):
             peers = await discovery.discover(timeout=1.0)
             assert all(p.peer_id == other for p in peers)
             assert host.get_addrs()
+
+
+@pytest.mark.trio
+async def test_discovery_never_reports_local_peer(tmp_path):
+    cfg, identity = _identity_with_nick(tmp_path, "self")
+    host = create_host(identity, cfg)
+    callbacks: list[DiscoveredPeer] = []
+
+    async with run_host(host, cfg):
+        async with DiscoveryService(
+            host,
+            cfg,
+            enable_mdns=False,
+            enable_dht=False,
+            on_peer=callbacks.append,
+        ) as discovery:
+            # Simulate the provider lookup returning this node's own record.
+            discovery._remember(info_from_p2p_addr(peer_multiaddr(host)), "dht")
+
+            assert discovery.known_peers() == []
+            assert callbacks == []
 
 
 @pytest.mark.trio
