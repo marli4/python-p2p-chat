@@ -5,7 +5,7 @@ from concurrent.futures import Future
 from types import SimpleNamespace
 import io
 
-from safechat.engine import MessageEvent
+from safechat.engine import MessageEvent, PeerInfo
 from safechat.ui.cli import SAFECHATUI
 
 
@@ -52,6 +52,77 @@ def test_history_requires_an_active_conversation():
 
     assert engine.calls == []
     assert "No active conversation" in ui.state.output_history[-1]
+
+
+def test_join_requires_password_and_explains_it_must_match():
+    ui = SAFECHATUI()
+    ui._output = ui.state.output_history.append
+
+    ui._handle_command("/join /b/")
+
+    assert "Usage: /join <topic> <password>" in ui.state.output_history[-1]
+    assert "same password" in ui.state.output_history[-1]
+
+
+def test_undecryptable_group_message_is_ignored():
+    ui = SAFECHATUI()
+    ui._output = ui.state.output_history.append
+    ui._process_event(
+        MessageEvent(
+            peer_id="16Uiu2HAmLprLMuEDE2U584Ajk2QBkNMjt6bkyY6W44XCALs93TyS",
+            nickname="",
+            text="",
+            direction="in",
+            topic="/b/",
+            undecryptable=True,
+            timestamp=10,
+        )
+    )
+
+    assert ui.state.output_history == []
+
+
+def test_group_message_shows_sender_and_direction():
+    ui = SAFECHATUI()
+    ui._output = ui.state.output_history.append
+    ui._process_event(
+        MessageEvent(
+            peer_id="peer-a",
+            nickname="alice",
+            text="hello room",
+            direction="in",
+            topic="/b/",
+            timestamp=10,
+        )
+    )
+
+    assert ui.state.output_history[-1] == "[10] #/b/ <- alice: hello room"
+
+
+def test_peers_full_displays_complete_peer_ids():
+    ui = SAFECHATUI()
+    peer_ids = [
+        "16Uiu2HAmLprLMuEDE2U584Ajk2QBkNMjt6bkyY6W44XCALs93TyS",
+        "16Uiu2HAmLxyUjeAnkCvXx4C7DM9vBXm5L3",
+    ]
+
+    class _PeersEngine:
+        def list_peers(self):
+            future = Future()
+            future.set_result(
+                [
+                    PeerInfo(peer_id=peer_id, nickname=nickname, dm_open=True)
+                    for peer_id, nickname in zip(peer_ids, ("alice", "carol"))
+                ]
+            )
+            return future
+
+    ui.state.engine = _PeersEngine()
+
+    ui._handle_command("/peers --full")
+
+    assert all(peer_id in ui.state.output_history[-1] for peer_id in peer_ids)
+    assert "nick=alice" in ui.state.output_history[-1]
 
 
 def test_unique_short_peer_id_resolves_to_full_id():

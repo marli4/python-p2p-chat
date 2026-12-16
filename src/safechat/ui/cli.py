@@ -77,10 +77,10 @@ HELP_TEXT = (
     "  /help         Show this help\n"
     "  /quit         Exit the UI\n"
     "  /connect <addr|peer-id>   Connect to a peer (multiaddr or known id prefix)\n"
-    "  /peers        Show connected peers\n"
+    "  /peers [--full]  Show connected peers; --full prints complete peer IDs\n"
     "  /disconnect <pid>  Disconnect from a peer\n"
     "  /dm <pid>     Open 1:1 DM with peer, then plain lines send DMs\n"
-    "  /join <topic> [pw]  Join a group topic, then plain lines post to it\n"
+    "  /join <topic> <password>  Join a group topic (all members need same password)\n"
     "  /leave <topic>  Leave a group topic\n"
     "  /topics       List joined group topics\n"
     "  /discover     Trigger DHT/mDNS provider lookup\n"
@@ -182,15 +182,22 @@ class SAFECHATUI:
         elif cmd == "/connect" and args:
             self._cmd_connect(args[0])
         elif cmd == "/peers":
-            self._cmd_peers()
+            if args and args != ["--full"]:
+                self._output("Usage: /peers [--full]")
+            else:
+                self._cmd_peers(full=bool(args))
         elif cmd == "/disconnect" and args:
             self._cmd_disconnect(args[0])
         elif cmd == "/dm" and args:
             self._cmd_dm(args[0])
-        elif cmd == "/join" and args:
-            topic = args[0]
-            password = args[1] if len(args) > 1 else ""
-            self._cmd_join(topic, password)
+        elif cmd == "/join":
+            if len(args) < 2:
+                self._output(
+                    "Usage: /join <topic> <password> — all room members must "
+                    "use the same password."
+                )
+            else:
+                self._cmd_join(args[0], args[1])
         elif cmd == "/leave" and args:
             self._cmd_leave(args[0])
         elif cmd == "/topics":
@@ -253,7 +260,7 @@ class SAFECHATUI:
         except Exception as exc:
             self._output(f"Connect failed: {exc}")
 
-    def _cmd_peers(self) -> None:
+    def _cmd_peers(self, *, full: bool = False) -> None:
         if not self.state.engine:
             self._output("Engine not running.")
             return
@@ -263,7 +270,14 @@ class SAFECHATUI:
             n_boot = len(peers) - len(chat)
             lines = []
             for p in chat:
-                lines.append(_format_peer(p.peer_id, p.nickname, p.dm_open))
+                if full:
+                    nickname = p.nickname or "(no nick yet)"
+                    dm = "dm_open" if p.dm_open else ""
+                    lines.append(
+                        f"  id={p.peer_id} nick={nickname} {dm}".strip()
+                    )
+                else:
+                    lines.append(_format_peer(p.peer_id, p.nickname, p.dm_open))
             if not lines:
                 lines.append("  (no chat peers)")
             if n_boot:
@@ -324,7 +338,7 @@ class SAFECHATUI:
             self.state.current_peer = None
             self.state.mode = Mode.CHATTING
             self._output(
-                f"Joined {topic!r} — type plain text to post to the room."
+                f"Joined {topic!r} — all members must use the same password."
             )
         except Exception as exc:
             self._output(f"Join failed: {exc}")
@@ -644,8 +658,17 @@ class SAFECHATUI:
     def _process_event(self, event: Any) -> None:
         """Dispatch an engine event to the UI output and state."""
         if isinstance(event, MessageEvent):
+            if event.undecryptable:
+                return
             if event.topic:
-                line = f"[{event.timestamp:.0f}] #{event.topic}: {event.text}"
+                direction = "->" if event.direction == "out" else "<-"
+                sender = event.nickname or (
+                    "you" if event.direction == "out" else _short(event.peer_id)
+                )
+                line = (
+                    f"[{event.timestamp:.0f}] #{event.topic} "
+                    f"{direction} {sender}: {event.text}"
+                )
             else:
                 line = (
                     f"[{event.timestamp:.0f}] "

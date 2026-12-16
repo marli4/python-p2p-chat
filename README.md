@@ -56,10 +56,10 @@ and become the active reply target. It accepts the same startup flags as the CLI
 | `/help` | Show this help text |
 | `/quit` | Exit the UI |
 | `/connect <multiaddr>` | Connect to a peer by multiaddr |
-| `/peers` | Show connected peers with nicknames |
+| `/peers [--full]` | Show connected peers; `--full` includes full peer IDs |
 | `/disconnect <pid>` | Disconnect from a peer |
 | `/dm <pid>` | Open a 1:1 DM with peer |
-| `/join <topic> [password]` | Join a group topic (password optional) |
+| `/join <topic> <password>` | Join a group topic; all members must use the same password |
 | `/leave <topic>` | Leave a group topic |
 | `/topics` | List joined group topics |
 | `/discover` | Trigger DHT/mDNS provider lookup |

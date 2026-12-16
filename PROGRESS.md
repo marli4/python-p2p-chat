@@ -1,6 +1,6 @@
 # PROGRESS — safechat
 
-Last updated: 2026-12-16 (CLI status line cleanup)
+Last updated: 2026-12-16 (full peer IDs and silent undecryptable handling)
 
 ## Status
 
@@ -19,11 +19,13 @@ Last updated: 2026-12-16 (CLI status line cleanup)
 | T11 CLI TUI | **done** | rich-powered CLI TUI; `python -m safechat` presents `safechat> ` prompt; all commands functional; mDNS discovery works; 82/82 tests passing |
 | T12 Tkinter demo frontend | **done** | `ui/tkinter_demo.py` drives ChatEngine through the event subscription API; headless event-bridge integration test passes |
 | T13 README & scenario | **done** | README + manual test scenario copy-paste verified on fresh clone |
-| T14 Full verification | **done** | 101/101 tests passing after T12 and follow-up fixes; rich CLI TUI; mDNS discovery; 1:1 DM + group walkthroughs; README.md and PROJECT_STRUCTURE.md |
+| T14 Full verification | **done** | 105/105 tests passing after T12 and follow-up fixes; rich CLI TUI; mDNS discovery; 1:1 DM + group walkthroughs; README.md and PROJECT_STRUCTURE.md |
 | Follow-up: persistent identity profiles | **done** | `--new` creates a reusable profile; `--identity NAME` selects it; `--list-identities` lists profile files |
 | Follow-up: nickname propagation | **done** | `/safechat/nick/1.0.0` announces and refreshes nicknames without opening a DM |
 | Follow-up: live CLI event display | **done** | prompt_toolkit input continues polling and rendering engine events while waiting for input |
 | Follow-up: CLI status line | **done** | initializes the local nickname and omits the connected-peer list from the prompt status |
+| Follow-up: group password feedback | **done** | `/join` requires a password and reminds members to use the same one; undecryptable messages are ignored |
+| Follow-up: full peer IDs | **done** | `/peers --full` prints full IDs, including when several peers share the same prefix |
 
 ## Notes / decisions
 
@@ -261,3 +263,13 @@ Last updated: 2026-12-16 (CLI status line cleanup)
   at startup and removed `peers=...` from the status line while keeping
   `/peers` and `/nicklist` unchanged. Added regression tests; full suite:
   101 passed.
+
+- 2026-12-16: Clarified group-room password behavior: `/join` now requires a
+  password in its usage, successful joins remind users that all participants
+  need the same password. Group messages also show sender and direction.
+  Updated README and added CLI rendering/usage tests. Full suite: 104 passed.
+
+- 2026-12-16: Undecryptable group events are now silently ignored as requested.
+  Added `/peers --full` to display complete peer IDs for disambiguation; normal
+  `/peers` remains concise. Updated help/README and added tests including two
+  IDs sharing the same first 10 characters. Full suite: 105 passed.
